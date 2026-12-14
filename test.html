@@ -1,0 +1,598 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <title>무한맵 전략 로그라이크 - 전선 띠 & 양익 포위 프로토타입</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    body {
+      background: #0f1419;
+      color: #e2e8f0;
+      font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, sans-serif;
+      overflow: hidden;
+    }
+    canvas { display: block; cursor: crosshair; }
+    #hud {
+      position: fixed;
+      top: 16px;
+      left: 16px;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 14px 18px;
+      pointer-events: none;
+      backdrop-filter: blur(6px);
+      max-width: 380px;
+    }
+    #hud h1 { font-size: 16px; color: #38bdf8; margin-bottom: 6px; }
+    #hud p { font-size: 13px; color: #94a3b8; line-height: 1.5; }
+    #hud .highlight { color: #facc15; font-weight: bold; }
+    #status-panel {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 14px 18px;
+      font-size: 13px;
+      min-width: 240px;
+    }
+    .stat-row { display: flex; justify-content: space-between; margin-bottom: 6px; }
+    .badge {
+      padding: 2px 8px;
+      border-radius: 99px;
+      font-size: 11px;
+      font-weight: bold;
+    }
+    .badge-normal { background: #1e293b; color: #94a3b8; }
+    .badge-combat { background: #7f1d1d; color: #fca5a5; }
+    .badge-encircled { background: #b91c1c; color: #fef08a; animation: pulse 0.8s infinite; }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.5; }
+    }
+    #controls {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 10px;
+      background: rgba(15, 23, 42, 0.9);
+      padding: 10px 16px;
+      border-radius: 99px;
+      border: 1px solid #334155;
+    }
+    button {
+      background: #1e293b;
+      color: #f8fafc;
+      border: 1px solid #475569;
+      padding: 8px 14px;
+      border-radius: 99px;
+      font-size: 13px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    button:hover { background: #38bdf8; color: #0f172a; border-color: #38bdf8; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <h1>⚔️ 마디형 전선(Ribbon) & 양익 포위 시뮬레이터</h1>
+    <p>
+      • <span class="highlight">좌클릭</span>: 아군 1,000명 대군단(7마디 전선) 이동<br/>
+      • 적과 충돌 시 중앙 마디가 적을 묶고 <span class="highlight">양익이 U자로 휘어 감쌉니다.</span><br/>
+      • U자 끝이 서로 맞닿으면 <span class="highlight">Ray Casting 포위망</span>이 점등되며 적이 보급 단절로 섬멸됩니다!
+    </p>
+  </div>
+
+  <div id="status-panel">
+    <div class="stat-row"><span>아군 대군단 병력:</span><strong id="ally-count" style="color:#38bdf8;">1,000명</strong></div>
+    <div class="stat-row"><span>포위망 상태:</span><span id="encircle-badge" class="badge badge-normal">대기 중</span></div>
+    <hr style="border-color:#334155; margin:8px 0;" />
+    <div id="enemy-list"></div>
+  </div>
+
+  <div id="controls">
+    <button onclick="resetSimulation()">🔄 전장 초기화</button>
+    <button onclick="autoPincerDemo()">⚡ 자동 양익 포위 시연</button>
+    <button onclick="spawnEnemySquad()">➕ 적 방어 부대 추가</button>
+  </div>
+
+  <canvas id="game"></canvas>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+
+    function resize() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // --- 1. Ray Casting 다각형 내부 판정 (핵심 알고리즘) ---
+    function isInsideEncirclement(target, nodes) {
+      let inside = false;
+      for (let i = 0, j = nodes.length - 1; i < nodes.length; j = i++) {
+        const xi = nodes[i].x, yi = nodes[i].y;
+        const xj = nodes[j].x, yj = nodes[j].y;
+        const intersect = ((yi > target.y) !== (yj > target.y)) &&
+          (target.x < (xj - xi) * (target.y - yi) / (yj - yi) + xi);
+        if (intersect) inside = !inside;
+      }
+      return inside;
+    }
+
+    // --- 2. 게임 상태 및 부대 데이터 ---
+    let allyLegion = null;
+    let enemies = [];
+    let particles = [];
+    let cameraOffset = { x: 0, y: 0 };
+
+    function createAllyLegion(cx, cy) {
+      const nodeCount = 7; // 1,000명 규모 -> 7개 연결 마디
+      const spacing = 46;
+      const nodes = [];
+      for (let i = 0; i < nodeCount; i++) {
+        const offset = (i - (nodeCount - 1) / 2) * spacing;
+        nodes.push({
+          x: cx,
+          y: cy + offset,
+          vx: 0,
+          vy: 0,
+          engaged: false
+        });
+      }
+
+      // 시각적 연출용 병사 도형 (100개 블록 = 1개당 10명 표현)
+      const soldiers = [];
+      for (let i = 0; i < 112; i++) {
+        const nodeIdx = i % nodeCount;
+        const angle = Math.random() * Math.PI * 2;
+        const dist = Math.random() * 20;
+        soldiers.push({
+          nodeIdx,
+          ox: Math.cos(angle) * dist,
+          oy: Math.sin(angle) * dist,
+          x: nodes[nodeIdx].x + Math.cos(angle) * dist,
+          y: nodes[nodeIdx].y + Math.sin(angle) * dist,
+          phase: Math.random() * Math.PI * 2
+        });
+      }
+
+      return {
+        troops: 1000,
+        targetX: cx,
+        targetY: cy,
+        facingAngle: 0,
+        nodes,
+        soldiers,
+        isClosedLoop: false
+      };
+    }
+
+    function createEnemy(id, name, x, y, troops) {
+      const soldiers = [];
+      const visualCount = Math.max(12, Math.floor(troops / 8));
+      for (let i = 0; i < visualCount; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const r = Math.random() * 26;
+        soldiers.push({
+          ox: Math.cos(a) * r,
+          oy: Math.sin(a) * r,
+          x: x + Math.cos(a) * r,
+          y: y + Math.sin(a) * r,
+          phase: Math.random() * Math.PI * 2
+        });
+      }
+      return {
+        id,
+        name,
+        x,
+        y,
+        troops,
+        maxTroops: troops,
+        radius: 34,
+        encircled: false,
+        inCombat: false,
+        soldiers
+      };
+    }
+
+    function resetSimulation() {
+      const w = canvas.width;
+      const h = canvas.height;
+      allyLegion = createAllyLegion(w * 0.28, h * 0.5);
+      enemies = [
+        createEnemy(1, '적 중앙 방어대', w * 0.62, h * 0.5, 220),
+        createEnemy(2, '적 후방 보급대', w * 0.70, h * 0.5, 160)
+      ];
+      particles = [];
+    }
+
+    function spawnEnemySquad() {
+      const w = canvas.width;
+      const h = canvas.height;
+      const id = enemies.length + 1;
+      enemies.push(
+        createEnemy(
+          id,
+          `적 증원군 #${id}`,
+          w * (0.55 + Math.random() * 0.25),
+          h * (0.3 + Math.random() * 0.4),
+          180
+        )
+      );
+    }
+
+    // 클릭한 위치로 전선 이동 명령
+    canvas.addEventListener('mousedown', (e) => {
+      if (e.button === 0) {
+        const dx = e.clientX - allyLegion.nodes[3].x;
+        const dy = e.clientY - allyLegion.nodes[3].y;
+        if (Math.hypot(dx, dy) > 10) {
+          allyLegion.facingAngle = Math.atan2(dy, dx);
+        }
+        allyLegion.targetX = e.clientX;
+        allyLegion.targetY = e.clientY;
+      }
+    });
+
+    function autoPincerDemo() {
+      resetSimulation();
+      // 적 부대 중심보다 약간 뒤쪽을 목표 지점으로 찍으면 양익이 자연스럽게 감싸며 닫힘
+      const targetEnemy = enemies[0];
+      allyLegion.facingAngle = 0;
+      allyLegion.targetX = targetEnemy.x + 85;
+      allyLegion.targetY = targetEnemy.y;
+    }
+
+    function spawnHitParticle(x, y, color) {
+      particles.push({
+        x, y,
+        vx: (Math.random() - 0.5) * 3,
+        vy: (Math.random() - 0.5) * 3,
+        life: 1.0,
+        color
+      });
+    }
+
+    // --- 3. 물리 및 전선 변형 업데이트 ---
+    function update(dt) {
+      const nodes = allyLegion.nodes;
+      const midIdx = Math.floor(nodes.length / 2);
+      const spacing = 46;
+
+      // 적 교전 상태 초기화
+      enemies.forEach(en => {
+        en.inCombat = false;
+        en.encircled = false;
+      });
+
+      // 각 마디의 목표 위치 계산 (기본 일자 전선 + 교전 시 U자 양익 휘어짐)
+      const perpAngle = allyLegion.facingAngle + Math.PI / 2;
+
+      for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
+        const offsetFromCenter = (i - midIdx) * spacing;
+
+        // 기본 일자 전선 목표 좌표
+        let desiredX = allyLegion.targetX + Math.cos(perpAngle) * offsetFromCenter;
+        let desiredY = allyLegion.targetY + Math.sin(perpAngle) * offsetFromCenter;
+
+        // 적과 근접했는지 체크
+        let blockedByEnemy = null;
+        for (const en of enemies) {
+          const d = Math.hypot(node.x - en.x, node.y - en.y);
+          if (d < en.radius + 26) {
+            blockedByEnemy = en;
+            en.inCombat = true;
+            break;
+          }
+        }
+
+        node.engaged = !!blockedByEnemy;
+
+        if (blockedByEnemy) {
+          // 중앙 마디가 적과 교전 중이면 적 외곽선에 밀착해 전선을 고정
+          const pushAngle = Math.atan2(node.y - blockedByEnemy.y, node.x - blockedByEnemy.x);
+          const holdDist = blockedByEnemy.radius + 22;
+          const holdX = blockedByEnemy.x + Math.cos(pushAngle) * holdDist;
+          const holdY = blockedByEnemy.y + Math.sin(pushAngle) * holdDist;
+          node.x += (holdX - node.x) * 0.15;
+          node.y += (holdY - node.y) * 0.15;
+        } else {
+          // 양쪽 날개 마디(i가 양 끝에 가까울수록)는 중앙이 막혀있을 때 적 뒤쪽으로 더 깊게 휘어짐!
+          const centerBlocked = nodes[midIdx].engaged || nodes[midIdx - 1].engaged || nodes[midIdx + 1].engaged;
+          if (centerBlocked && Math.abs(i - midIdx) >= 2) {
+            // 안쪽으로 말려 들어가는 U자 포위 기동 벡터 추가
+            const curlFactor = (Math.abs(i - midIdx) - 1) * 38;
+            const inwardSign = i < midIdx ? 1 : -1;
+            desiredX += Math.cos(allyLegion.facingAngle) * curlFactor * 1.35;
+            desiredY += Math.sin(allyLegion.facingAngle) * curlFactor * 1.35;
+            desiredX += Math.cos(perpAngle) * (-inwardSign * curlFactor * 0.65);
+            desiredY += Math.sin(perpAngle) * (-inwardSign * curlFactor * 0.65);
+          }
+
+          // 부드러운 이동
+          const dx = desiredX - node.x;
+          const dy = desiredY - node.y;
+          const dist = Math.hypot(dx, dy);
+          const speed = 155 * dt;
+          if (dist > 2) {
+            node.x += (dx / dist) * Math.min(dist, speed);
+            node.y += (dy / dist) * Math.min(dist, speed);
+          }
+        }
+      }
+
+      // 마디 간 거리 제약 (전선 띠가 찢어지지 않도록 스프링 보정)
+      for (let iter = 0; iter < 3; iter++) {
+        for (let i = 0; i < nodes.length - 1; i++) {
+          const a = nodes[i];
+          const b = nodes[i + 1];
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const dist = Math.hypot(dx, dy) || 1;
+          const maxLen = spacing * 1.15;
+          if (dist > maxLen) {
+            const diff = (dist - maxLen) * 0.5;
+            const nx = dx / dist;
+            const ny = dy / dist;
+            a.x += nx * diff;
+            a.y += ny * diff;
+            b.x -= nx * diff;
+            b.y -= ny * diff;
+          }
+        }
+      }
+
+      // --- 4. U자 양 끝 마디 접촉 여부 & Ray Casting 포위 판정 ---
+      const firstNode = nodes[0];
+      const lastNode = nodes[nodes.length - 1];
+      const endGap = Math.hypot(firstNode.x - lastNode.x, firstNode.y - lastNode.y);
+      allyLegion.isClosedLoop = endGap < 115; // 양 끝이 가까워지면 포위망 폐쇄!
+
+      if (allyLegion.isClosedLoop) {
+        for (const en of enemies) {
+          if (isInsideEncirclement(en, nodes)) {
+            en.encircled = true;
+          }
+        }
+      }
+
+      // --- 5. 전투 데미지 정산 (포위 시 3.5배 폭딜!) ---
+      for (let i = enemies.length - 1; i >= 0; i--) {
+        const en = enemies[i];
+        if (en.inCombat || en.encircled) {
+          const dps = en.encircled ? 95 : 26;
+          en.troops -= dps * dt;
+          allyLegion.troops = Math.max(200, allyLegion.troops - (en.encircled ? 4 : 11) * dt);
+
+          if (Math.random() < 0.35) {
+            spawnHitParticle(
+              en.x + (Math.random() - 0.5) * 30,
+              en.y + (Math.random() - 0.5) * 30,
+              en.encircled ? '#facc15' : '#f87171'
+            );
+          }
+        }
+
+        if (en.troops <= 0) {
+          for (let p = 0; p < 18; p++) spawnHitParticle(en.x, en.y, '#facc15');
+          enemies.splice(i, 1);
+        }
+      }
+
+      // --- 6. 클라이언트 시각 연출: 대열 행군 vs 배너로드식 난전 ---
+      const time = performance.now() * 0.006;
+      for (const s of allyLegion.soldiers) {
+        const hostNode = nodes[s.nodeIdx];
+        let targetSX = hostNode.x + s.ox;
+        let targetSY = hostNode.y + s.oy;
+
+        // 해당 마디가 교전 중이면 병사들이 적 방향으로 흩어져 난전 연출!
+        if (hostNode.engaged) {
+          let nearestEn = null;
+          let minD = 999;
+          for (const en of enemies) {
+            const d = Math.hypot(hostNode.x - en.x, hostNode.y - en.y);
+            if (d < minD) { minD = d; nearestEn = en; }
+          }
+          if (nearestEn) {
+            const rush = Math.sin(time * 2.5 + s.phase) * 14;
+            const ang = Math.atan2(nearestEn.y - hostNode.y, nearestEn.x - hostNode.x);
+            targetSX += Math.cos(ang) * (16 + rush);
+            targetSY += Math.sin(ang) * (16 + rush);
+          }
+        }
+        s.x += (targetSX - s.x) * 0.18;
+        s.y += (targetSY - s.y) * 0.18;
+      }
+
+      for (const en of enemies) {
+        const ratio = Math.max(0.2, en.troops / en.maxTroops);
+        const visibleCount = Math.ceil(en.soldiers.length * ratio);
+        for (let idx = 0; idx < visibleCount; idx++) {
+          const s = en.soldiers[idx];
+          const jitter = (en.inCombat || en.encircled) ? Math.sin(time * 3 + s.phase) * 7 : 0;
+          s.x += (en.x + s.ox * ratio + jitter - s.x) * 0.2;
+          s.y += (en.y + s.oy * ratio + jitter - s.y) * 0.2;
+        }
+      }
+
+      // 파티클 업데이트
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.x += p.vx;
+        p.y += p.vy;
+        p.life -= dt * 2.2;
+        if (p.life <= 0) particles.splice(i, 1);
+      }
+
+      updateHUD();
+    }
+
+    function updateHUD() {
+      document.getElementById('ally-count').textContent = `${Math.ceil(allyLegion.troops).toLocaleString()}명`;
+      const badge = document.getElementById('encircle-badge');
+      const anyEncircled = enemies.some(e => e.encircled);
+
+      if (anyEncircled) {
+        badge.textContent = '🔥 완전 포위 성립! (보급 단절)';
+        badge.className = 'badge badge-encircled';
+      } else if (allyLegion.isClosedLoop) {
+        badge.textContent = '포위망 폐쇄됨 (내부 적 없음)';
+        badge.className = 'badge badge-normal';
+      } else {
+        badge.textContent = '전선 전개 중';
+        badge.className = 'badge badge-normal';
+      }
+
+      const listEl = document.getElementById('enemy-list');
+      if (enemies.length === 0) {
+        listEl.innerHTML = '<div style="color:#4ade80; font-weight:bold;">🎉 모든 적 부대 섬멸 완료!</div>';
+      } else {
+        listEl.innerHTML = enemies.map(en => `
+          <div class="stat-row" style="align-items:center;">
+            <span>${en.name} (${Math.ceil(en.troops)}명)</span>
+            <span class="badge ${en.encircled ? 'badge-encircled' : (en.inCombat ? 'badge-combat' : 'badge-normal')}">
+              ${en.encircled ? '포위·보급단절' : (en.inCombat ? '교전 중' : '정상')}
+            </span>
+          </div>
+        `).join('');
+      }
+    }
+
+    // --- 7. 캔버스 렌더링 ---
+    function draw() {
+      ctx.fillStyle = '#0f1419';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // 배경 전술 그리드 (무한맵 느낌)
+      ctx.strokeStyle = 'rgba(51, 65, 85, 0.25)';
+      ctx.lineWidth = 1;
+      const gridSize = 60;
+      for (let x = 0; x < canvas.width; x += gridSize) {
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke();
+      }
+      for (let y = 0; y < canvas.height; y += gridSize) {
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke();
+      }
+
+      const nodes = allyLegion.nodes;
+
+      // 포위망 다각형 영역 렌더링 (양 끝이 닿았을 때 점등!)
+      if (allyLegion.isClosedLoop) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(nodes[0].x, nodes[0].y);
+        for (let i = 1; i < nodes.length; i++) ctx.lineTo(nodes[i].x, nodes[i].y);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+        ctx.fill();
+        ctx.strokeStyle = '#facc15';
+        ctx.lineWidth = 3;
+        ctx.setLineDash([8, 6]);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 아군 전선 띠(Ribbon) 연결선 그리기
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(nodes[0].x, nodes[0].y);
+      for (let i = 1; i < nodes.length; i++) ctx.lineTo(nodes[i].x, nodes[i].y);
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+      ctx.lineWidth = 28;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+      ctx.restore();
+
+      // 목표 지점 마커
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(allyLegion.targetX, allyLegion.targetY, 6, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.6)';
+      ctx.fill();
+      ctx.restore();
+
+      // 아군 병사 도형 렌더링
+      for (const s of allyLegion.soldiers) {
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(s.x - 3, s.y - 3, 6, 6);
+      }
+
+      // 전선 마디(Segment) 노드 표시
+      nodes.forEach((n, idx) => {
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, idx === 0 || idx === nodes.length - 1 ? 6 : 4, 0, Math.PI * 2);
+        ctx.fillStyle = (idx === 0 || idx === nodes.length - 1) ? '#facc15' : '#e0f2fe';
+        ctx.fill();
+      });
+
+      // 적 부대 렌더링
+      for (const en of enemies) {
+        const ratio = Math.max(0.2, en.troops / en.maxTroops);
+
+        // 부대 영역 원
+        ctx.beginPath();
+        ctx.arc(en.x, en.y, en.radius * (0.6 + 0.4 * ratio), 0, Math.PI * 2);
+        ctx.fillStyle = en.encircled ? 'rgba(220, 38, 38, 0.35)' : 'rgba(239, 68, 68, 0.18)';
+        ctx.fill();
+        ctx.strokeStyle = en.encircled ? '#facc15' : '#ef4444';
+        ctx.lineWidth = en.encircled ? 3 : 1.5;
+        ctx.stroke();
+
+        // 적 병사 도형
+        const visibleCount = Math.ceil(en.soldiers.length * ratio);
+        ctx.fillStyle = '#f87171';
+        for (let idx = 0; idx < visibleCount; idx++) {
+          const s = en.soldiers[idx];
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, 3.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // 부대 라벨 및 포위 경고 텍스트
+        ctx.font = 'bold 12px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#fecaca';
+        ctx.fillText(`${en.name} (${Math.ceil(en.troops)})`, en.x, en.y - en.radius - 10);
+
+        if (en.encircled) {
+          ctx.font = 'bold 13px sans-serif';
+          ctx.fillStyle = '#facc15';
+          ctx.fillText('⚠️ 포위됨! 보급 단절', en.x, en.y + en.radius + 18);
+        }
+      }
+
+      // 전투 스파크 파티클
+      for (const p of particles) {
+        ctx.globalAlpha = Math.max(0, p.life);
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x - 2, p.y - 2, 4, 4);
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    let lastTime = performance.now();
+    function loop(now) {
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+      update(dt);
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    resetSimulation();
+    // 시작하자마자 역동적인 장면을 볼 수 있도록 0.5초 뒤 자동 시연 트리거
+    setTimeout(autoPincerDemo, 400);
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>

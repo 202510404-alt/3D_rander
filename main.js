@@ -467,17 +467,17 @@ function updateFormulaHUD(now, micInstP, micRmsP, micDispMag, avgWallRef, avgWal
   const f1 = s1.userData.freq || 180;
   const lam1 = PhysicsEngine.SPEED_OF_SOUND / f1;
   const k1 = (2 * Math.PI) / lam1;
-  const r1 = Math.max(0.35, mp.distanceTo(s1.position));
+  const r1 = Math.max(0.05, mp.distanceTo(s1.position));
   const a1 = s1.userData.amp !== undefined ? s1.userData.amp : 1.0;
   const att1 = a1 / r1;
 
-  // ① 파장 및 파수 관계식
+  // ① 파장 및 파수 관계식 (1.0 단위 = 1 m 기준)
   const c1 = `
     <div class="formula-card">
-      <div class="f-label">① 파장 및 파수 관계식 (음원 #1 기준)</div>
+      <div class="f-label">① 파장 및 파수 관계식 (1m 기준 · 음원 #1)</div>
       <div class="f-sym">λ = v / f , &nbsp;&nbsp; k = 2π / λ</div>
       <div class="f-sub">
-        λ = 343.0 / ${f1.toFixed(0)} = <strong>${lam1.toFixed(2)} m</strong>, &nbsp;
+        λ = ${PhysicsEngine.SPEED_OF_SOUND.toFixed(1)} / ${f1.toFixed(0)} = <strong>${lam1.toFixed(2)} m</strong>, &nbsp;
         k = 2π / ${lam1.toFixed(2)} = <strong>${k1.toFixed(2)} rad/m</strong>
       </div>
     </div>
@@ -505,38 +505,84 @@ function updateFormulaHUD(now, micInstP, micRmsP, micDispMag, avgWallRef, avgWal
     </div>
   `;
 
-  // ④ 경로차 및 실효 음압(RMS) & 간섭 판정
+  // ④ 상대 에너지 비율 판정 + 교과서 경로차(동일 진동수) / 맥놀이(다른 진동수) 자동 분기
   let c4 = '';
   if (speakers.length >= 2) {
     const s2 = speakers[1];
-    const r2 = Math.max(0.35, mp.distanceTo(s2.position));
+    const f2 = s2.userData.freq || 180;
+    const r2 = Math.max(0.05, mp.distanceTo(s2.position));
     const deltaR = Math.abs(r1 - r2);
-    const ratioLam = deltaR / lam1;
+    const halfLam = lam1 * 0.5;
+    const deltaPhase0 = Math.abs((s1.userData.phase || 0) - (s2.userData.phase || 0)) % 360;
+    const phasePathShift = ((deltaPhase0 > 180 ? 360 - deltaPhase0 : deltaPhase0) / 360) * lam1;
+    const halfWaveMultiple = (deltaR + phasePathShift) / halfLam;
 
-    if (micRmsP < 0.18) {
-      badgeEl.textContent = '🔇 상쇄 간섭 (마디)';
+    // 모든 음원이 간섭 없이 에너지 합(제곱합 루트)으로 도달했을 때의 기준 음압 P_ref 계산
+    let powerRef = 0;
+    for (let i = 0; i < speakers.length; i++) {
+      const sp = speakers[i];
+      const dist = Math.max(0.05, mp.distanceTo(sp.position));
+      const spAmp = sp.userData.amp !== undefined ? sp.userData.amp : 1.0;
+      let trans = 1.0;
+      for (let o = 0; o < roomMgr.obstacles.length; o++) {
+        const obs = roomMgr.obstacles[o];
+        if (PhysicsEngine.segmentIntersectsBox(sp.position.x, sp.position.y, sp.position.z, mp.x, mp.y, mp.z, obs)) {
+          const rObs = obs.userData.ref !== undefined ? obs.userData.ref : 0.85;
+          const aObs = obs.userData.abs !== undefined ? obs.userData.abs : 0.15;
+          trans *= Math.max(0, 1.0 - rObs - aObs);
+        }
+      }
+      // FDTD 격자 주입 스케일에 맞춘 기준 진폭 환산
+      const pSingle = (spAmp * trans * 0.58) / dist;
+      powerRef += pSingle * pSingle;
+    }
+    const pRef = Math.max(0.02, Math.sqrt(powerRef));
+    const energyRatio = micRmsP / pRef; // 기준 에너지 대비 실제 FDTD 측정 비율
+
+    const isSameFreq = Math.abs(f1 - f2) < 1.5;
+
+    if (energyRatio < 0.65) {
+      badgeEl.textContent = `🔇 상쇄 간섭 (기준 대비 ${Math.round(energyRatio * 100)}%)`;
       badgeEl.style.background = '#1d4ed8';
       badgeEl.style.color = '#fff';
-    } else if (micRmsP > 0.65) {
-      badgeEl.textContent = '🔊 보강 간섭 (배)';
+    } else if (energyRatio > 1.25) {
+      badgeEl.textContent = `🔊 보강 간섭 (기준 대비 ${Math.round(energyRatio * 100)}%)`;
       badgeEl.style.background = '#dc2626';
       badgeEl.style.color = '#fff';
     } else {
-      badgeEl.textContent = '〰️ 다중 반사·간섭 중';
+      badgeEl.textContent = isSameFreq
+        ? `〰️ 부분 간섭 (기준 대비 ${Math.round(energyRatio * 100)}%)`
+        : `〰️ 맥놀이 간섭 (Δf = ${Math.abs(f1 - f2).toFixed(0)} Hz)`;
       badgeEl.style.background = '#0f766e';
       badgeEl.style.color = '#fff';
     }
 
-    c4 = `
-      <div class="formula-card">
-        <div class="f-label">④ 경로차(Δr) 및 실효 음압(RMS) 간섭 판정</div>
-        <div class="f-sym">Δr = |r₁ - r₂|, &nbsp;&nbsp; P_rms = √( ⟨P(t)²⟩ )</div>
-        <div class="f-sub">
-          Δr = |${r1.toFixed(2)} - ${r2.toFixed(2)}| = <strong>${deltaR.toFixed(2)} m (${ratioLam.toFixed(2)}λ)</strong> &nbsp;|&nbsp;
-          P_rms = <strong>${micRmsP.toFixed(3)} Pa</strong>
+    if (isSameFreq) {
+      const nearestInt = Math.round(halfWaveMultiple);
+      const parityText = (nearestInt % 2 === 0) ? `짝수 배(${nearestInt}배 → 이론 보강)` : `홀수 배(${nearestInt}배 → 이론 상쇄)`;
+      c4 = `
+        <div class="formula-card">
+          <div class="f-label">④ 교과서 경로차(Δr) 및 상대 음압 비율 판정</div>
+          <div class="f-sym">Δr = |r₁ - r₂| = (λ/2) × N , &nbsp;&nbsp; 비율 = P_rms / P_ref</div>
+          <div class="f-sub">
+            Δr = <strong>${deltaR.toFixed(2)} m</strong> = 반파장(${halfLam.toFixed(2)} m)의 <strong>${halfWaveMultiple.toFixed(2)}배 [${parityText}]</strong><br/>
+            실측 P_rms = <strong>${micRmsP.toFixed(3)} Pa</strong> (기준 대비 <strong>${Math.round(energyRatio * 100)}%</strong>)
+          </div>
         </div>
-      </div>
-    `;
+      `;
+    } else {
+      const fBeat = Math.abs(f1 - f2);
+      c4 = `
+        <div class="formula-card">
+          <div class="f-label">④ 이종 진동수 맥놀이(Beat) 및 상대 음압 비율 판정</div>
+          <div class="f-sym">f_beat = |f₁ - f₂| , &nbsp;&nbsp; 비율 = P_rms / P_ref</div>
+          <div class="f-sub">
+            맥놀이 진동수 f_beat = |${f1.toFixed(0)} - ${f2.toFixed(0)}| = <strong>${fBeat.toFixed(1)} Hz</strong> (주기 ${(1 / Math.max(0.1, fBeat)).toFixed(2)} s)<br/>
+            실측 P_rms = <strong>${micRmsP.toFixed(3)} Pa</strong> (기준 대비 <strong>${Math.round(energyRatio * 100)}%</strong>)
+          </div>
+        </div>
+      `;
+    }
   } else {
     badgeEl.textContent = '단일 음원 전파·반사 중';
     badgeEl.style.background = '#0284c7';
@@ -641,13 +687,14 @@ function updatePhysicsFrame(now, scaledDt) {
         const gy = (iy > 0 && iy < ny - 1) ? (pC[i - strideY] - pC[i + strideY]) * 0.5 : 0;
         const gz = (iz > 0 && iz < nz - 1) ? (pC[i - 1]       - pC[i + 1])       * 0.5 : 0;
 
-        let dispX = gx * 0.085;
-        let dispY = gy * 0.085;
-        let dispZ = gz * 0.085;
+        // 1m 스케일에 맞춘 입자 변위 크기(최대 0.025m)
+        let dispX = gx * 0.018;
+        let dispY = gy * 0.018;
+        let dispZ = gz * 0.018;
 
         const mag = Math.hypot(dispX, dispY, dispZ);
-        if (mag > 0.13) {
-          const sc = 0.13 / mag;
+        if (mag > 0.025) {
+          const sc = 0.025 / mag;
           dispX *= sc; dispY *= sc; dispZ *= sc;
         }
         if (i === micIdx) micDispMag = Math.hypot(dispX, dispY, dispZ);
@@ -672,7 +719,7 @@ function updatePhysicsFrame(now, scaledDt) {
 }
 
 // ==========================================
-// 자동 최적화 알고리즘 (개별 음원 파라미터 연동)
+// 자동 최적화 알고리즘 (동적 방 크기·비직교 벽면 적응형 해석해 + 경사하강법)
 // ==========================================
 function runOptimization(mode) {
   const statusEl = document.getElementById('opt-status');
@@ -681,77 +728,205 @@ function runOptimization(mode) {
     return;
   }
 
-  statusEl.innerHTML = `<span style="color:#38bdf8;">최적의 음원 위치 및 위상차 탐색 중...</span>`;
+  statusEl.innerHTML = `<span style="color:#38bdf8;">변형된 공간 기하학 분석 및 경사하강법 수렴 중...</span>`;
 
   setTimeout(() => {
-    const wallPlanes = PhysicsEngine.buildWallPlanes(roomMgr.roomCorners, roomMgr.wallDefs);
     const mp = roomMgr.micMesh.position;
-    const obsBoxes = roomMgr.obstacles.map(o => ({
-      minX: o.position.x - o.scale.x / 2, maxX: o.position.x + o.scale.x / 2,
-      minY: o.position.y - o.scale.y / 2, maxY: o.position.y + o.scale.y / 2,
-      minZ: o.position.z - o.scale.z / 2, maxZ: o.position.z + o.scale.z / 2,
-      ref: o.userData.ref
-    }));
+    const c = roomMgr.roomCorners;
 
-    const roomBox = new THREE.Box3().setFromPoints(roomMgr.roomCorners);
-    const minX = roomBox.min.x + 0.4, maxX = roomBox.max.x - 0.4;
-    const minY = roomBox.min.y + 0.4, maxY = roomBox.max.y - 0.4;
-    const minZ = roomBox.min.z + 0.4, maxZ = roomBox.max.z - 0.4;
+    // 1. 현재 변형된 방의 실제 모서리 평균 길이 및 중심점 동적 산출 (1m 소형 방도 그대로 반영)
+    const lenX = (c[0].distanceTo(c[1]) + c[3].distanceTo(c[2]) + c[4].distanceTo(c[5]) + c[7].distanceTo(c[6])) * 0.25;
+    const lenY = (c[0].distanceTo(c[4]) + c[1].distanceTo(c[5]) + c[2].distanceTo(c[6]) + c[3].distanceTo(c[7])) * 0.25;
+    const lenZ = (c[0].distanceTo(c[3]) + c[1].distanceTo(c[2]) + c[4].distanceTo(c[7]) + c[5].distanceTo(c[6])) * 0.25;
+    const minRoomDim = Math.max(0.5, Math.min(lenX, lenY, lenZ));
+
+    const roomCenter = new THREE.Vector3();
+    for (let i = 0; i < 8; i++) roomCenter.add(c[i]);
+    roomCenter.multiplyScalar(1 / 8);
+
+    // 2. 방의 6개 변형 벽면(기울어진 벽 포함)의 안쪽 법선 평면 구성
+    const wallPlanes = roomMgr.wallDefs.map(wDef => {
+      const p0 = c[wDef.idx[0]];
+      const p1 = c[wDef.idx[1]];
+      const p2 = c[wDef.idx[2]];
+      const normal = new THREE.Vector3().subVectors(p1, p0).cross(new THREE.Vector3().subVectors(p2, p0)).normalize();
+      if (normal.dot(new THREE.Vector3().subVectors(roomCenter, p0)) < 0) normal.negate();
+      return { point: p0, normal };
+    });
+
+    // 임의의 좌표를 기울어진 방 벽면 안쪽(여백 margin)으로 강제 보정하는 함수
+    const wallMargin = Math.min(0.45, minRoomDim * 0.12);
+    const clampInsideRoom = (pos) => {
+      for (let i = 0; i < wallPlanes.length; i++) {
+        const { point, normal } = wallPlanes[i];
+        const signedDist = new THREE.Vector3().subVectors(pos, point).dot(normal);
+        if (signedDist < wallMargin) {
+          pos.addScaledVector(normal, wallMargin - signedDist);
+        }
+      }
+      return pos;
+    };
+
+    // 3. 마이크 메쉬(0.10m 큐브 -> 대각 반경 ~0.087m) + 음원 반경(0.055m) 기반 실제 비충돌 최소 거리
+    const micParams = roomMgr.micMesh.geometry && roomMgr.micMesh.geometry.parameters;
+    const micHalfMax = micParams
+      ? Math.hypot(micParams.width || 0.1, micParams.height || 0.1, micParams.depth || 0.1) * 0.5
+      : 0.087;
+    const spkRadius1 = (roomMgr.speakers[0].geometry && roomMgr.speakers[0].geometry.parameters && roomMgr.speakers[0].geometry.parameters.radius) || 0.055;
+    const spkRadius2 = (roomMgr.speakers[1].geometry && roomMgr.speakers[1].geometry.parameters && roomMgr.speakers[1].geometry.parameters.radius) || 0.055;
+
+    const minMicDist1 = micHalfMax + spkRadius1 + 0.015;
+    const minMicDist2 = micHalfMax + spkRadius2 + 0.015;
+    const minMicDist = Math.max(minMicDist1, minMicDist2);
+    const minSepDist = Math.max(spkRadius1 + spkRadius2 + 0.02, minRoomDim * 0.14);
+    const baseRadius = Math.max(minMicDist + 0.05, minRoomDim * 0.26);
+
+    // 스피커가 마이크 메쉬와 겹치지 않도록 바깥으로 강제 밀어내는 함수
+    const keepClearOfMic = (pos, minDist) => {
+      const offset = new THREE.Vector3().subVectors(pos, mp);
+      const dist = offset.length();
+      if (dist < minDist) {
+        if (dist < 1e-5) offset.set(1, 0, 0);
+        else offset.divideScalar(dist);
+        pos.copy(mp).addScaledVector(offset, minDist);
+      }
+      return pos;
+    };
 
     const s1 = roomMgr.speakers[0];
     const s2 = roomMgr.speakers[1];
 
-    let bestScore = mode === 'boost' ? -Infinity : Infinity;
-    let bestS1 = s1.position.clone();
-    let bestS2 = s2.position.clone();
-    let bestPhase = s2.userData.phase;
+    const freq = s1.userData.freq || 180;
+    s2.userData.freq = freq;
+    const lambda = PhysicsEngine.SPEED_OF_SOUND / freq;
 
-    for (let iter = 0; iter < 320; iter++) {
-      if (iter < 220) {
-        s1.position.set(
-          minX + Math.random() * (maxX - minX),
-          minY + Math.random() * (maxY - minY),
-          minZ + Math.random() * (maxZ - minZ)
-        );
-        s2.position.set(
-          minX + Math.random() * (maxX - minX),
-          minY + Math.random() * (maxY - minY),
-          minZ + Math.random() * (maxZ - minZ)
-        );
-        s2.userData.phase = Math.floor(Math.random() * 24) * 15;
-      } else {
-        s1.position.set(
-          THREE.MathUtils.clamp(bestS1.x + (Math.random() - 0.5) * 0.6, minX, maxX),
-          THREE.MathUtils.clamp(bestS1.y + (Math.random() - 0.5) * 0.4, minY, maxY),
-          THREE.MathUtils.clamp(bestS1.z + (Math.random() - 0.5) * 0.6, minZ, maxZ)
-        );
-        s2.position.set(
-          THREE.MathUtils.clamp(bestS2.x + (Math.random() - 0.5) * 0.6, minX, maxX),
-          THREE.MathUtils.clamp(bestS2.y + (Math.random() - 0.5) * 0.4, minY, maxY),
-          THREE.MathUtils.clamp(bestS2.z + (Math.random() - 0.5) * 0.6, minZ, maxZ)
-        );
-        s2.userData.phase = (bestPhase + (Math.floor(Math.random() * 5) - 2) * 15 + 360) % 360;
+    const a1 = Math.max(0.1, s1.userData.amp !== undefined ? s1.userData.amp : 1.0);
+    const a2 = Math.max(0.1, s2.userData.amp !== undefined ? s2.userData.amp : 1.0);
+
+    // 4. [1단계] 해석적 초기해 도출 (방 중심 방향 벡터 기준 대칭 배치)
+    const dirVec = new THREE.Vector3().subVectors(roomCenter, mp);
+    dirVec.y = 0;
+    if (dirVec.lengthSq() < 0.01) dirVec.set(1, 0, 0);
+    dirVec.normalize();
+    const perpVec = new THREE.Vector3(-dirVec.z, 0, dirVec.x);
+
+    if (mode === 'boost') {
+      s1.position.copy(mp).addScaledVector(perpVec, -baseRadius);
+      s2.position.copy(mp).addScaledVector(perpVec,  baseRadius);
+      keepClearOfMic(s1.position, minMicDist1);
+      keepClearOfMic(s2.position, minMicDist2);
+      clampInsideRoom(s1.position);
+      clampInsideRoom(s2.position);
+      keepClearOfMic(s1.position, minMicDist1);
+      keepClearOfMic(s2.position, minMicDist2);
+      s2.userData.phase = s1.userData.phase || 0;
+    } else {
+      let r1Target = baseRadius;
+      let r2Target = r1Target * (a2 / a1);
+      if (r2Target < minMicDist2) {
+        const scale = minMicDist2 / r2Target;
+        r1Target *= scale;
+        r2Target *= scale;
       }
+      s1.position.copy(mp).addScaledVector(perpVec, -r1Target);
+      s2.position.copy(mp).addScaledVector(perpVec,  r2Target);
+      keepClearOfMic(s1.position, minMicDist1);
+      keepClearOfMic(s2.position, minMicDist2);
+      clampInsideRoom(s1.position);
+      clampInsideRoom(s2.position);
+      keepClearOfMic(s1.position, minMicDist1);
+      keepClearOfMic(s2.position, minMicDist2);
 
-      const rms = PhysicsEngine.evaluateAnalyticalRMS(
-        mp.x, mp.y, mp.z, roomMgr.speakers, roomMgr.obstacles
-      );
-
-      if ((mode === 'boost' && rms > bestScore) || (mode === 'cancel' && rms < bestScore)) {
-        bestScore = rms;
-        bestS1.copy(s1.position);
-        bestS2.copy(s2.position);
-        bestPhase = s2.userData.phase;
-      }
+      const actualR1 = mp.distanceTo(s1.position);
+      const actualR2 = mp.distanceTo(s2.position);
+      const pathPhaseDeg = (((actualR1 - actualR2) / lambda) * 360) % 360;
+      s2.userData.phase = Math.round(((s1.userData.phase || 0) + pathPhaseDeg + 180 + 720) % 360);
     }
 
-    s1.position.copy(bestS1);
-    s2.position.copy(bestS2);
-    s2.userData.phase = bestPhase;
+    // 5. [2단계] 벽면 반사 반영 목적 함수 L에 대한 수치 미분 경사하강법(Gradient Descent)
+    const evaluateLoss = () => {
+      const rms = PhysicsEngine.evaluateAnalyticalRMS(
+        mp.x, mp.y, mp.z, roomMgr.speakers, roomMgr.obstacles, roomMgr.roomCorners, roomMgr.wallDefs
+      );
+      const sep = s1.position.distanceTo(s2.position);
+      const sepPenalty = sep < minSepDist ? (minSepDist - sep) * 4.0 : 0;
+
+      const d1 = s1.position.distanceTo(mp);
+      const d2 = s2.position.distanceTo(mp);
+      const micPenalty =
+        (d1 < minMicDist1 ? (minMicDist1 - d1) * 12.0 : 0) +
+        (d2 < minMicDist2 ? (minMicDist2 - d2) * 12.0 : 0);
+
+      return (mode === 'boost' ? -rms : rms) + sepPenalty + micPenalty;
+    };
+
+    const eps = Math.max(0.01, minRoomDim * 0.005);
+    let lr = Math.max(0.03, minRoomDim * 0.025);
+    const maxIters = 85;
+
+    for (let step = 0; step < maxIters; step++) {
+      const currentLoss = evaluateLoss();
+      const targets = [
+        { obj: s1.position, key: 'x', delta: eps },
+        { obj: s1.position, key: 'z', delta: eps },
+        { obj: s2.position, key: 'x', delta: eps },
+        { obj: s2.position, key: 'z', delta: eps },
+        { obj: s2.userData, key: 'phase', delta: 2.0 }
+      ];
+
+      const grads = [];
+      for (let t = 0; t < targets.length; t++) {
+        const item = targets[t];
+        const orig = item.obj[item.key];
+        item.obj[item.key] = orig + item.delta;
+        const lossPlus = evaluateLoss();
+        item.obj[item.key] = orig;
+        grads.push((lossPlus - currentLoss) / item.delta);
+      }
+
+      const backup = [s1.position.clone(), s2.position.clone(), s2.userData.phase];
+
+      for (let t = 0; t < targets.length; t++) {
+        const item = targets[t];
+        const stepScale = item.key === 'phase' ? lr * 45 : lr;
+        const nextVal = item.obj[item.key] - stepScale * grads[t];
+        item.obj[item.key] = item.key === 'phase'
+          ? ((nextVal % 360) + 360) % 360
+          : nextVal;
+      }
+      clampInsideRoom(s1.position);
+      clampInsideRoom(s2.position);
+      keepClearOfMic(s1.position, minMicDist1);
+      keepClearOfMic(s2.position, minMicDist2);
+      clampInsideRoom(s1.position);
+      clampInsideRoom(s2.position);
+
+      if (evaluateLoss() > currentLoss) {
+        s1.position.copy(backup[0]);
+        s2.position.copy(backup[1]);
+        s2.userData.phase = backup[2];
+        lr *= 0.5;
+      }
+      if (lr < 0.0015) break;
+    }
+
+    s2.userData.phase = Math.round(s2.userData.phase) % 360;
     if (selectedObject === s1 || selectedObject === s2) selectObject(selectedObject);
 
-    const label = mode === 'boost' ? '보강 간섭 최대화' : '상쇄 간섭(무음) 최적화';
-    statusEl.innerHTML = `<strong style="color:#34d399;">[${label} 완료]</strong> 마이크 실효 음압: <strong>${bestScore.toFixed(3)} Pa</strong> (음원 #2 위상 ${bestPhase}°)`;
+    // FDTD 파동 필드 리셋 후 90스텝 즉시 전파(워밍업)
+    const fdtd = PhysicsEngine.fdtd;
+    fdtd.resetFields();
+    const wallProps = {};
+    roomMgr.wallDefs.forEach(w => { wallProps[w.id] = { ref: w.ref, abs: w.abs }; });
+    for (let wStep = 0; wStep < 90; wStep++) {
+      state.time += FIXED_SIM_DT;
+      fdtd.step(roomMgr.speakers, roomMgr.basePositions, wallProps, state.damping, state.time);
+    }
+
+    const r1 = mp.distanceTo(s1.position);
+    const r2 = mp.distanceTo(s2.position);
+    const label = mode === 'boost' ? '보강 간섭 최적화' : '상쇄 간섭 최적화';
+    statusEl.innerHTML = `<strong style="color:#34d399;">[${label} 수렴 완료]</strong> Δr = <strong>${Math.abs(r1 - r2).toFixed(2)} m</strong>, 위상 <strong>${s2.userData.phase}°</strong> (동적 경계 경사하강법)`;
   }, 30);
 }
 
@@ -784,7 +959,7 @@ document.getElementById('btn-reset-room').addEventListener('click', () => {
   while (roomMgr.speakers.length > 0) roomMgr.removeSpeaker(roomMgr.speakers[0]);
   roomMgr.spkCounter = 1;
   roomMgr.obsCounter = 1;
-  roomMgr.micMesh.position.set(0.0, 1.4, 0.0);
+  roomMgr.micMesh.position.set(0.0, 0.5, 0.0);
   deselectObject();
   roomMgr.initDefaultRoom(null);
 });
@@ -797,6 +972,86 @@ window.addEventListener('resize', () => {
   camera.updateProjectionMatrix();
   renderer.setSize(container.clientWidth, container.clientHeight);
 });
+
+// ==========================================
+// 좌측 수식 대입 패널 접기 / 펼치기 토글
+// ==========================================
+(function initFormulaPanelToggle() {
+  const contentEl = document.getElementById('formula-content');
+  if (!contentEl || !contentEl.parentElement) return;
+
+  const panelEl = contentEl.parentElement;
+  const headerEl = panelEl.firstElementChild;
+  if (!headerEl) return;
+
+  headerEl.style.cursor = 'pointer';
+  headerEl.style.userSelect = 'none';
+  headerEl.title = '클릭하여 수식 패널 접기/펼치기';
+
+  const toggleBtn = document.createElement('button');
+  toggleBtn.type = 'button';
+  toggleBtn.textContent = '접기 ▲';
+  toggleBtn.style.cssText = 'margin-left:8px; padding:2px 7px; font-size:11px; border-radius:4px; border:1px solid #475569; background:#1e293b; color:#cbd5e1; cursor:pointer;';
+  headerEl.appendChild(toggleBtn);
+
+  let isCollapsed = false;
+  const togglePanel = (e) => {
+    e.stopPropagation();
+    isCollapsed = !isCollapsed;
+    contentEl.style.display = isCollapsed ? 'none' : '';
+    toggleBtn.textContent = isCollapsed ? '펼치기 ▼' : '접기 ▲';
+  };
+
+  headerEl.addEventListener('click', togglePanel);
+  toggleBtn.addEventListener('click', togglePanel);
+})();
+
+// ==========================================
+// 벽면 시각적 투명도 토글 버튼 (물리 반사율 유지 & 시야 확보용)
+// ==========================================
+(function initWallOpacityToggle() {
+  const resetBtn = document.getElementById('btn-reset-room');
+  if (!resetBtn || !resetBtn.parentElement) return;
+
+  const wallVisBtn = document.createElement('button');
+  wallVisBtn.type = 'button';
+  wallVisBtn.id = 'btn-toggle-wall-vis';
+  wallVisBtn.textContent = '벽면 투명 보기: OFF';
+  wallVisBtn.style.cssText = 'margin-top:6px; width:100%; background:#1e293b; border:1px solid #38bdf8; color:#38bdf8;';
+  resetBtn.parentElement.appendChild(wallVisBtn);
+
+  let isTransparentWall = false;
+
+  const applyWallVisualOpacity = () => {
+    roomMgr.wallMeshes.forEach(mesh => {
+      if (!mesh.material) return;
+      mesh.material.transparent = true;
+      if (isTransparentWall) {
+        mesh.material.opacity = 0.04; // 테두리 윤곽만 살짝 남기고 거의 완전 투명화
+        mesh.material.depthWrite = false;
+      } else {
+        mesh.material.opacity = 0.24; // 기본 반투명 상태 복원
+        mesh.material.depthWrite = false;
+      }
+      mesh.material.needsUpdate = true;
+    });
+  };
+
+  // 벽면이 클릭되거나 재빌드될 때도 투명 상태가 풀리지 않도록 후킹
+  const origRebuild = roomMgr.rebuildRoomGeometry.bind(roomMgr);
+  roomMgr.rebuildRoomGeometry = function(sel) {
+    origRebuild(sel);
+    applyWallVisualOpacity();
+  };
+
+  wallVisBtn.addEventListener('click', () => {
+    isTransparentWall = !isTransparentWall;
+    wallVisBtn.textContent = isTransparentWall ? '벽면 투명 보기: ON' : '벽면 투명 보기: OFF';
+    wallVisBtn.style.background = isTransparentWall ? '#0284c7' : '#1e293b';
+    wallVisBtn.style.color = isTransparentWall ? '#ffffff' : '#38bdf8';
+    applyWallVisualOpacity();
+  });
+})();
 
 // 실행 시작
 roomMgr.initDefaultRoom(null);

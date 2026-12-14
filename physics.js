@@ -119,8 +119,9 @@ class WaveFDTDSolver {
     const oRef = this.obsRef;
     const oAbs = this.obsAbs;
 
-    // 3D Courant 수: c * dt / dx
-    const courant = 0.52;
+    // 1m 단위 기준 격자 간격 dx(m) 및 3D FDTD 안정성 Courant 수(c * dt / dx_sim <= 1/sqrt(3) ≈ 0.577)
+    const dxMeters = PhysicsEngine.GRID_SPACING;
+    const courant = Math.min(0.52, (PhysicsEngine.SPEED_OF_SOUND * (1 / 120)) / dxMeters) || 0.52;
     const courantSq = courant * courant;
     // Mur's 1st-order Absorbing Boundary Condition 계수: (c*dt - dx) / (c*dt + dx)
     const murCoeff = (courant - 1.0) / (courant + 1.0);
@@ -246,21 +247,61 @@ class WaveFDTDSolver {
 }
 
 const PhysicsEngine = {
-  SPEED_OF_SOUND: 343.0,
+  SPEED_OF_SOUND: 343.0, // m/s (1m 기준 물리 상수)
+  GRID_SPACING: 0.27,   // m (입자 간격 및 FDTD 격자 간격 기준)
   fdtd: new WaveFDTDSolver(),
 
-  // 최적화 알고리즘용 1/r 3D 구면파 이론 평가 함수
-  evaluateAnalyticalRMS(px, py, pz, speakers, obstacles) {
+  // 최적화 알고리즘용 1/r 구면파 + 장애물 투과 + 벽면 1차 반사 근사 평가 함수
+  evaluateAnalyticalRMS(px, py, pz, speakers, obstacles, roomCorners = null, wallDefs = null) {
     if (speakers.length === 0) return 0;
     const freqBins = new Map();
+    const micVec = new THREE.Vector3(px, py, pz);
+
+    // 벽면 평면 정보(점 + 단위 법선 + 반사율 ref) 준비
+    const wallPlanes = [];
+    if (roomCorners && roomCorners.length >= 8 && wallDefs && wallDefs.length > 0) {
+      const center = new THREE.Vector3();
+      for (let cIdx = 0; cIdx < 8; cIdx++) center.add(roomCorners[cIdx]);
+      center.multiplyScalar(1 / 8);
+
+      for (let w = 0; w < wallDefs.length; w++) {
+        const wDef = wallDefs[w];
+        const ref = wDef.ref || 0;
+        if (ref <= 0.005) continue;
+        const p0 = roomCorners[wDef.idx[0]];
+        const p1 = roomCorners[wDef.idx[1]];
+        const p2 = roomCorners[wDef.idx[2]];
+        const normal = new THREE.Vector3()
+          .subVectors(p1, p0)
+          .cross(new THREE.Vector3().subVectors(p2, p0));
+        if (normal.lengthSq() < 1e-8) continue;
+        normal.normalize();
+        if (normal.dot(new THREE.Vector3().subVectors(center, p0)) < 0) {
+          normal.negate();
+        }
+        wallPlanes.push({ point: p0, normal, ref });
+      }
+    }
+
+    const addContribution = (srcPos, freq, phase, effectiveAmp, fKey) => {
+      const r = Math.max(0.05, srcPos.distanceTo(micVec));
+      const lambda = this.SPEED_OF_SOUND / freq;
+      const k = (2 * Math.PI) / lambda;
+      const att = effectiveAmp / r;
+      const angle = k * r + phase;
+
+      if (!freqBins.has(fKey)) freqBins.set(fKey, { re: 0, im: 0 });
+      const bin = freqBins.get(fKey);
+      bin.re += att * Math.cos(angle);
+      bin.im += att * Math.sin(angle);
+    };
 
     for (let i = 0; i < speakers.length; i++) {
       const spk = speakers[i];
       const freq = spk.userData.freq || 180;
-      const lambda = this.SPEED_OF_SOUND / freq;
-      const k = (2 * Math.PI) / lambda;
       const phase = ((spk.userData.phase || 0) * Math.PI) / 180;
       const amp = spk.userData.amp !== undefined ? spk.userData.amp : 1.0;
+      const fKey = Math.round(freq * 10);
 
       let trans = 1.0;
       for (let o = 0; o < obstacles.length; o++) {
@@ -272,15 +313,17 @@ const PhysicsEngine = {
         }
       }
 
-      const r = Math.max(0.35, spk.position.distanceTo(new THREE.Vector3(px, py, pz)));
-      const att = (amp * trans) / r;
-      const angle = k * r + phase;
+      // 1) 직진파 성분
+      addContribution(spk.position, freq, phase, amp * trans, fKey);
 
-      const fKey = Math.round(freq * 10);
-      if (!freqBins.has(fKey)) freqBins.set(fKey, { re: 0, im: 0 });
-      const bin = freqBins.get(fKey);
-      bin.re += att * Math.cos(angle);
-      bin.im += att * Math.sin(angle);
+      // 2) 6개 벽면 기준 거울상(Image Source) 1차 반사파 성분 반영
+      for (let wp = 0; wp < wallPlanes.length; wp++) {
+        const { point, normal, ref } = wallPlanes[wp];
+        const signedDist = new THREE.Vector3().subVectors(spk.position, point).dot(normal);
+        if (signedDist <= 0) continue;
+        const mirroredPos = spk.position.clone().addScaledVector(normal, -2 * signedDist);
+        addContribution(mirroredPos, freq, phase, amp * ref * 0.75, fKey);
+      }
     }
 
     let power = 0;

@@ -24,34 +24,35 @@ class RoomManager {
     this.spkCounter = 1;
     this.obsCounter = 1;
 
-    // 시작 시 기본 배치되는 청취 마이크(측정 프로브) 1개
-    const micGeo = new THREE.BoxGeometry(0.32, 0.32, 0.32);
+    // 시작 시 기본 배치되는 청취 마이크(측정 프로브) 1개 (1m 공간 기준 0.10m 큐브, 중앙 0.5m 배치)
+    const micGeo = new THREE.BoxGeometry(0.10, 0.10, 0.10);
     this.micMesh = new THREE.Mesh(
       micGeo,
       new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x059669 })
     );
-    this.micMesh.position.set(0.0, 1.4, 0.0);
+    this.micMesh.position.set(0.0, 0.5, 0.0);
     this.micMesh.userData = { type: 'mic', name: '청취 마이크 (측정 프로브)' };
     this.scene.add(this.micMesh);
     this.selectableObjects.push(this.micMesh);
 
-    // 동적 3D 입자 그리드 버퍼
-    this.NX = 22;
-    this.NY = 12;
-    this.NZ = 18;
+    // 동적 3D 입자 그리드 버퍼 (1m 기준 해상도)
+    this.NX = 8;
+    this.NY = 8;
+    this.NZ = 8;
     this.TOTAL = 0;
     this.basePositions = null;
     this.positions = null;
     this.colors = null;
 
     this.pointGeo = new THREE.BufferGeometry();
-    const pointMat = new THREE.PointsMaterial({ size: 0.135, vertexColors: true });
+    const pointMat = new THREE.PointsMaterial({ size: 0.035, vertexColors: true });
     this.pointCloud = new THREE.Points(this.pointGeo, pointMat);
     this.scene.add(this.pointCloud);
   }
 
   initDefaultRoom(selectedObject) {
-    const W = 6, H = 3, D = 5;
+    // 1.0 단위 = 1m 기준 1m × 1m × 1m 정육면체(y: 0 ~ 1m, x/z: -0.5m ~ +0.5m)
+    const W = 1, H = 1, D = 1;
     this.roomCorners = [
       new THREE.Vector3(-W / 2, 0, -D / 2),
       new THREE.Vector3( W / 2, 0, -D / 2),
@@ -134,13 +135,13 @@ class RoomManager {
       c[4].distanceTo(c[7]) + c[5].distanceTo(c[6])
     ) * 0.25;
 
-    const spacing = 0.27;
+    const spacing = PhysicsEngine.GRID_SPACING; // 1m 기준 격자 간격 (0.27 m)
     let nx = Math.max(6, Math.round(avgLenX / spacing));
     let ny = Math.max(4, Math.round(avgLenY / spacing));
     let nz = Math.max(6, Math.round(avgLenZ / spacing));
 
     // 과도한 공간 확장 시 프레임 방어를 위한 상한선(11,000개) 비율 축소
-    const MAX_PARTICLES = 11000;
+    const MAX_PARTICLES = 1111000;
     if (nx * ny * nz > MAX_PARTICLES) {
       const scale = Math.cbrt(MAX_PARTICLES / (nx * ny * nz));
       nx = Math.max(6, Math.floor(nx * scale));
@@ -205,14 +206,15 @@ class RoomManager {
       { c: 0xfb923c, e: 0xea580c, hex: '#fb923c' }
     ];
     const theme = palette[(idx - 1) % palette.length];
-    const spkGeo = new THREE.SphereGeometry(0.18, 24, 24);
+    const spkGeo = new THREE.SphereGeometry(0.055, 24, 24);
     const mesh = new THREE.Mesh(
       spkGeo,
       new THREE.MeshStandardMaterial({ color: theme.c, emissive: theme.e })
     );
 
-    const offsetX = idx % 2 === 1 ? -1.4 : 1.4;
-    mesh.position.set(offsetX, 1.5, -1.2 + (idx - 1) * 0.3);
+    // 1m 정육면체 내부(-0.5m ~ +0.5m)에 들어오도록 초기 좌표 배치
+    const offsetX = idx % 2 === 1 ? -0.32 : 0.32;
+    mesh.position.set(offsetX, 0.5, -0.20 + ((idx - 1) % 3) * 0.15);
     mesh.userData = {
       type: 'speaker',
       id: idx,
@@ -247,8 +249,8 @@ class RoomManager {
       roughness: 0.4
     });
     const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.set(0, 1.0, -0.4);
-    mesh.scale.set(0.4, 2.0, 1.6);
+    mesh.position.set(0, 0.5, -0.15);
+    mesh.scale.set(0.12, 0.6, 0.45);
     mesh.userData = {
       type: 'obstacle',
       id: idx,
