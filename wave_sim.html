@@ -1,0 +1,885 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <title>3D 음파 간섭 물리 엔진 PRO (비직교 공간 · 장애물 · 자동 최적화)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Pretendard', -apple-system, sans-serif; }
+    body { background: #070b14; color: #f8fafc; overflow: hidden; display: flex; height: 100vh; }
+    #canvas-container { flex: 1; position: relative; }
+    #ui-panel {
+      width: 370px; background: rgba(15, 23, 42, 0.96); border-left: 1px solid #1e293b;
+      padding: 16px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; z-index: 10;
+    }
+    h1 { font-size: 15px; font-weight: 700; color: #38bdf8; border-bottom: 1px solid #1e293b; padding-bottom: 8px; }
+    .section { background: rgba(30, 41, 59, 0.65); border: 1px solid #334155; border-radius: 8px; padding: 11px; display: flex; flex-direction: column; gap: 8px; }
+    .section-title { font-size: 12.5px; font-weight: 700; color: #e2e8f0; display: flex; justify-content: space-between; align-items: center; }
+    .control-row { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; }
+    .control-header { display: flex; justify-content: space-between; color: #94a3b8; }
+    input[type="range"] { width: 100%; accent-color: #38bdf8; cursor: pointer; height: 4px; }
+    .btn-row { display: flex; gap: 6px; }
+    button {
+      background: #0f172a; color: #e2e8f0; border: 1px solid #475569; padding: 7px 10px;
+      border-radius: 6px; cursor: pointer; font-size: 11.5px; font-weight: 600; transition: 0.15s; flex: 1;
+    }
+    button:hover { border-color: #38bdf8; background: #1e293b; }
+    button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+    button.primary:hover { background: #0369a1; }
+    button.danger { background: #7f1d1d; border-color: #ef4444; color: #fecaca; }
+    button.danger:hover { background: #991b1b; }
+    button.opt-boost { background: linear-gradient(90deg, #b91c1c, #ea580c); border-color: #f97316; color: #fff; }
+    button.opt-cancel { background: linear-gradient(90deg, #1d4ed8, #0284c7); border-color: #38bdf8; color: #fff; }
+    #hud {
+      position: absolute; top: 14px; left: 14px; background: rgba(7, 11, 20, 0.85);
+      padding: 11px 14px; border-radius: 8px; border: 1px solid #1e293b; font-size: 11.5px; line-height: 1.55;
+      pointer-events: none;
+    }
+    .badge { display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 10.5px; font-weight: 700; }
+    .inspector-empty { font-size: 11.5px; color: #64748b; text-align: center; padding: 10px 0; }
+    .stat-box { background: #0f172a; padding: 8px; border-radius: 6px; border: 1px solid #334155; font-size: 11.5px; display: flex; justify-content: space-between; }
+  </style>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/TransformControls.js"></script>
+</head>
+<body>
+
+<div id="canvas-container">
+  <div id="hud">
+    <div><strong>3D 음향 물리 엔진 PRO</strong> | 파장(λ): <span id="hud-lambda" style="color:#38bdf8; font-weight:700;">1.91</span> m</div>
+    <div>• <strong>오브젝트 클릭:</strong> 스피커·타겟·장애물·벽면 선택 (XYZ 화살표로 드래그 이동)</div>
+    <div>• <strong>색상:</strong> <span style="color:#f87171;">빨강(+음압)</span> ↔ <span style="color:#60a5fa;">파랑(-음압)</span> | <strong>정지 입자:</strong> 상쇄 간섭 마디</div>
+  </div>
+</div>
+
+<div id="ui-panel">
+  <h1>3D 음파 간섭 & 공간 최적화 엔진</h1>
+
+  <!-- 1. 기본 파동 및 전체 벽면 설정 -->
+  <div class="section">
+    <div class="section-title">1. 파동 물리 & 전체 벽면 설정</div>
+    <div class="control-row">
+      <div class="control-header"><span>진동수 (f)</span><span id="val-freq">180 Hz</span></div>
+      <input type="range" id="slider-freq" min="80" max="420" step="10" value="180" />
+    </div>
+    <div class="control-row">
+      <div class="control-header"><span>스피커 2 위상차 (Δφ)</span><span id="val-phase">0°</span></div>
+      <input type="range" id="slider-phase" min="0" max="360" step="15" value="0" />
+    </div>
+    <div class="control-row">
+      <div class="control-header"><span>전체 벽면 일괄 반사율</span><span id="val-global-ref">80%</span></div>
+      <input type="range" id="slider-global-ref" min="0" max="95" step="5" value="80" />
+    </div>
+    <div class="control-row">
+      <div class="control-header"><span>파동 전파 속도</span><span id="val-speed">1.0x</span></div>
+      <input type="range" id="slider-speed" min="0.0" max="2.5" step="0.1" value="1.0" />
+    </div>
+  </div>
+
+  <!-- 2. 공간 오브젝트 편집 -->
+  <div class="section">
+    <div class="section-title">2. 공간 에디터 (장애물 & 공간 초기화)</div>
+    <div class="btn-row">
+      <button class="primary" id="btn-add-obs">+ 사각형 장애물 추가</button>
+      <button id="btn-reset-room">공간 기본값 복원</button>
+    </div>
+  </div>
+
+  <!-- 3. 선택된 오브젝트 인스펙터 -->
+  <div class="section" id="inspector-section">
+    <div class="section-title">
+      <span>3. 선택 오브젝트 인스펙터</span>
+      <span id="insp-type" class="badge" style="background:#334155; color:#94a3b8;">미선택</span>
+    </div>
+    <div id="inspector-body">
+      <div class="inspector-empty">3D 화면에서 벽면, 장애물, 스피커 또는 초록색 타겟을 클릭하세요.</div>
+    </div>
+  </div>
+
+  <!-- 4. 산공/컴공 자동 최적화 알고리즘 -->
+  <div class="section">
+    <div class="section-title">4. 목표 지점(초록 큐브) 자동 최적화</div>
+    <div class="stat-box">
+      <span>목표 지점 실효 음압(RMS):</span>
+      <strong id="target-rms" style="color:#34d399;">0.00</strong>
+    </div>
+    <div class="btn-row">
+      <button class="opt-boost" id="btn-opt-boost">보강 간섭 최대화</button>
+      <button class="opt-cancel" id="btn-opt-cancel">상쇄 간섭(무음) 최적화</button>
+    </div>
+    <div id="opt-status" style="font-size:11px; color:#94a3b8; line-height:1.4;">
+      초록색 타겟 큐브를 원하는 위치로 옮긴 뒤 버튼을 누르면 최적의 스피커 1·2 좌표와 위상을 자동 탐색합니다.
+    </div>
+  </div>
+</div>
+
+<script>
+  // ==========================================
+  // 1. 씬, 카메라, 컨트롤 & 기즈모 초기화
+  // ==========================================
+  const container = document.getElementById('canvas-container');
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x070b14);
+
+  const camera = new THREE.PerspectiveCamera(45, container.clientWidth / container.clientHeight, 0.1, 100);
+  camera.position.set(8.5, 6.5, 9.5);
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setSize(container.clientWidth, container.clientHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  container.appendChild(renderer.domElement);
+
+  const orbit = new THREE.OrbitControls(camera, renderer.domElement);
+  orbit.target.set(0, 1.5, 0);
+  orbit.enableDamping = true;
+
+  // XYZ 축 화살표 기즈모 (TransformControls)
+  const transformControls = new THREE.TransformControls(camera, renderer.domElement);
+  transformControls.setSize(0.85);
+  scene.add(transformControls);
+
+  transformControls.addEventListener('dragging-changed', (event) => {
+    orbit.enabled = !event.value;
+  });
+
+  // 조명
+  scene.add(new THREE.AmbientLight(0xffffff, 0.75));
+  const dirLight = new THREE.DirectionalLight(0xffffff, 0.7);
+  dirLight.position.set(6, 12, 8);
+  scene.add(dirLight);
+
+  // ==========================================
+  // 2. 비직교 8-꼭짓점 파라메트릭 방(Room) 구조
+  // ==========================================
+  // 8개 꼭짓점 인덱스:
+  // 0: (-X, 0, -Z), 1: (+X, 0, -Z), 2: (+X, 0, +Z), 3: (-X, 0, +Z)  [바닥]
+  // 4: (-X, H, -Z), 5: (+X, H, -Z), 6: (+X, H, +Z), 7: (-X, H, +Z)  [천장]
+  let roomCorners = [];
+  const wallDefs = [
+    { id: 'left',   name: '왼쪽 벽면 (Left)',   idx: [0, 3, 7, 4], ref: 0.80, scaleW: 1, scaleH: 1 },
+    { id: 'right',  name: '오른쪽 벽면 (Right)', idx: [2, 1, 5, 6], ref: 0.80, scaleW: 1, scaleH: 1 },
+    { id: 'back',   name: '뒷벽면 (Back)',     idx: [1, 0, 4, 5], ref: 0.80, scaleW: 1, scaleH: 1 },
+    { id: 'front',  name: '앞벽면 (Front)',    idx: [3, 2, 6, 7], ref: 0.80, scaleW: 1, scaleH: 1 },
+    { id: 'floor',  name: '바닥면 (Floor)',    idx: [3, 0, 1, 2], ref: 0.80, scaleW: 1, scaleH: 1 },
+    { id: 'ceil',   name: '천장면 (Ceiling)',  idx: [4, 7, 6, 5], ref: 0.80, scaleW: 1, scaleH: 1 }
+  ];
+
+  const wallMeshes = [];
+  const wallGroup = new THREE.Group();
+  scene.add(wallGroup);
+
+  function initDefaultRoom() {
+    const W = 6, H = 3, D = 5;
+    roomCorners = [
+      new THREE.Vector3(-W/2, 0, -D/2),
+      new THREE.Vector3( W/2, 0, -D/2),
+      new THREE.Vector3( W/2, 0,  D/2),
+      new THREE.Vector3(-W/2, 0,  D/2),
+      new THREE.Vector3(-W/2, H, -D/2),
+      new THREE.Vector3( W/2, H, -D/2),
+      new THREE.Vector3( W/2, H,  D/2),
+      new THREE.Vector3(-W/2, H,  D/2)
+    ];
+    wallDefs.forEach(w => { w.ref = 0.80; w.scaleW = 1; w.scaleH = 1; });
+    rebuildRoomGeometry();
+  }
+
+  // 8개 꼭짓점을 기반으로 6개 사다리꼴 벽면 메쉬 & 외곽선 재생성 (빵꾸 0%)
+  let roomWireframe = null;
+  function rebuildRoomGeometry() {
+    wallGroup.clear();
+    wallMeshes.length = 0;
+
+    const linePts = [];
+    const edges = [[0,1],[1,2],[2,3],[3,0], [4,5],[5,6],[6,7],[7,4], [0,4],[1,5],[2,6],[3,7]];
+    edges.forEach(([a, b]) => {
+      linePts.push(roomCorners[a].clone(), roomCorners[b].clone());
+    });
+    const edgeGeo = new THREE.BufferGeometry().setFromPoints(linePts);
+    roomWireframe = new THREE.LineSegments(edgeGeo, new THREE.LineBasicMaterial({ color: 0x64748b }));
+    wallGroup.add(roomWireframe);
+
+    wallDefs.forEach((wDef) => {
+      const p0 = roomCorners[wDef.idx[0]];
+      const p1 = roomCorners[wDef.idx[1]];
+      const p2 = roomCorners[wDef.idx[2]];
+      const p3 = roomCorners[wDef.idx[3]];
+
+      const geo = new THREE.BufferGeometry();
+      const verts = new Float32Array([
+        p0.x, p0.y, p0.z,  p1.x, p1.y, p1.z,  p2.x, p2.y, p2.z,
+        p0.x, p0.y, p0.z,  p2.x, p2.y, p2.z,  p3.x, p3.y, p3.z
+      ]);
+      geo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+      geo.computeVertexNormals();
+
+      // 반사율에 따라 벽면 색상·불투명도 시각화 (단, 카메라 시야 확보를 위해 FrontSide(안쪽 면)만 렌더링)
+      const isSelected = selectedObject && selectedObject.userData.wallDef === wDef;
+      const mat = new THREE.MeshStandardMaterial({
+        color: isSelected ? 0x38bdf8 : (wDef.ref > 0.6 ? 0x1e293b : 0x0f172a),
+        roughness: 1 - wDef.ref * 0.8,
+        metalness: wDef.ref * 0.4,
+        transparent: true,
+        opacity: isSelected ? 0.55 : (0.18 + wDef.ref * 0.35),
+        side: THREE.FrontSide, // 방 안쪽을 바라보는 면만 렌더링하여 시야 자동 투과!
+        depthWrite: false
+      });
+
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.userData = { type: 'wall', wallDef: wDef };
+      wallGroup.add(mesh);
+      wallMeshes.push(mesh);
+    });
+
+    updateParticleBasePositions();
+  }
+
+  // ==========================================
+  // 3. 스피커, 타겟 큐브, 사각형 장애물 관리
+  // ==========================================
+  const SPEED_OF_SOUND = 343.0;
+  let state = {
+    freq: 180,
+    phase2: 0,
+    speed: 1.0,
+    time: 0
+  };
+
+  const selectableObjects = [];
+
+  // 스피커 1 & 스피커 2
+  const spkGeo = new THREE.SphereGeometry(0.18, 24, 24);
+  const s1Mesh = new THREE.Mesh(spkGeo, new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7 }));
+  s1Mesh.position.set(-1.6, 1.5, -1.4);
+  s1Mesh.userData = { type: 'speaker', name: '스피커 1 (기준 음원)' };
+
+  const s2Mesh = new THREE.Mesh(spkGeo, new THREE.MeshStandardMaterial({ color: 0xfacc15, emissive: 0xca8a04 }));
+  s2Mesh.position.set(1.6, 1.5, -1.4);
+  s2Mesh.userData = { type: 'speaker', name: '스피커 2 (위상 제어 음원)' };
+
+  // 목표 청취 지점 (초록색 타겟 큐브)
+  const targetGeo = new THREE.BoxGeometry(0.32, 0.32, 0.32);
+  const targetMesh = new THREE.Mesh(targetGeo, new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x059669 }));
+  targetMesh.position.set(0.0, 1.2, 1.2);
+  targetMesh.userData = { type: 'target', name: '목표 청취 지점 (타겟)' };
+
+  scene.add(s1Mesh, s2Mesh, targetMesh);
+  selectableObjects.push(s1Mesh, s2Mesh, targetMesh);
+
+  // 사각형 장애물 리스트
+  const obstacles = [];
+  let obsCounter = 1;
+
+  function addObstacle(pos = new THREE.Vector3(0, 1.0, 0), size = { w: 0.4, h: 2.0, d: 1.6 }, ref = 0.85) {
+    const geo = new THREE.BoxGeometry(1, 1, 1);
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0xf43f5e,
+      transparent: true,
+      opacity: 0.78,
+      roughness: 0.4
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.copy(pos);
+    mesh.scale.set(size.w, size.h, size.d);
+    mesh.userData = {
+      type: 'obstacle',
+      id: obsCounter++,
+      name: `사각형 장애물 #${obsCounter - 1}`,
+      ref: ref
+    };
+    scene.add(mesh);
+    obstacles.push(mesh);
+    selectableObjects.push(mesh);
+    selectObject(mesh);
+  }
+
+  function removeObstacle(mesh) {
+    if (selectedObject === mesh) deselectObject();
+    scene.remove(mesh);
+    const idx = obstacles.indexOf(mesh);
+    if (idx > -1) obstacles.splice(idx, 1);
+    const sIdx = selectableObjects.indexOf(mesh);
+    if (sIdx > -1) selectableObjects.splice(sIdx, 1);
+  }
+
+  // ==========================================
+  // 4. 비직교 공간 삼선형 보간 3D 사각형 입자 그리드
+  // ==========================================
+  const NX = 22, NY = 12, NZ = 18;
+  const TOTAL = NX * NY * NZ;
+  const basePositions = new Float32Array(TOTAL * 3);
+  const positions = new Float32Array(TOTAL * 3);
+  const colors = new Float32Array(TOTAL * 3);
+
+  function updateParticleBasePositions() {
+    let ptr = 0;
+    for (let ix = 0; ix < NX; ix++) {
+      const u = 0.04 + (ix / (NX - 1)) * 0.92;
+      for (let iy = 0; iy < NY; iy++) {
+        const v = 0.05 + (iy / (NY - 1)) * 0.90;
+        for (let iz = 0; iz < NZ; iz++) {
+          const w = 0.04 + (iz / (NZ - 1)) * 0.92;
+
+          // 8개 꼭짓점 삼선형 보간 (비직교 사다리꼴 방 내부에 정확히 맞춤)
+          const c00 = new THREE.Vector3().lerpVectors(roomCorners[0], roomCorners[1], u);
+          const c10 = new THREE.Vector3().lerpVectors(roomCorners[3], roomCorners[2], u);
+          const c01 = new THREE.Vector3().lerpVectors(roomCorners[4], roomCorners[5], u);
+          const c11 = new THREE.Vector3().lerpVectors(roomCorners[7], roomCorners[6], u);
+
+          const c0 = new THREE.Vector3().lerpVectors(c00, c10, w);
+          const c1 = new THREE.Vector3().lerpVectors(c01, c11, w);
+          const p = new THREE.Vector3().lerpVectors(c0, c1, v);
+
+          basePositions[ptr * 3] = p.x;
+          basePositions[ptr * 3 + 1] = p.y;
+          basePositions[ptr * 3 + 2] = p.z;
+          ptr++;
+        }
+      }
+    }
+  }
+
+  const pointGeo = new THREE.BufferGeometry();
+  pointGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  pointGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  const pointMat = new THREE.PointsMaterial({ size: 0.135, vertexColors: true });
+  const pointCloud = new THREE.Points(pointGeo, pointMat);
+  scene.add(pointCloud);
+
+  // ==========================================
+  // 5. 핵심 물리 엔진: 법선 벡터 영상법 반사 & 레이-박스 차폐
+  // ==========================================
+  function getActiveVirtualSources() {
+    const baseSources = [
+      { pos: s1Mesh.position.clone(), phase: 0, amp: 1.0 },
+      { pos: s2Mesh.position.clone(), phase: (state.phase2 * Math.PI) / 180, amp: 1.0 }
+    ];
+
+    const allSources = [...baseSources];
+
+    // 6개 벽면 평면 법선 벡터 기반 1차 & 2차 반사 가상 음원 생성
+    const wallPlanes = wallDefs.map(wDef => {
+      const p0 = roomCorners[wDef.idx[0]];
+      const p1 = roomCorners[wDef.idx[1]];
+      const p2 = roomCorners[wDef.idx[2]];
+      const center = new THREE.Vector3()
+        .add(p0).add(p1).add(p2).add(roomCorners[wDef.idx[3]]).multiplyScalar(0.25);
+      const normal = new THREE.Vector3().subVectors(p1, p0).cross(new THREE.Vector3().subVectors(p2, p0)).normalize();
+      return { normal, center, ref: wDef.ref };
+    });
+
+    // 1차 반사
+    const firstOrder = [];
+    baseSources.forEach(src => {
+      wallPlanes.forEach(wp => {
+        if (wp.ref <= 0.02) return;
+        const d = new THREE.Vector3().subVectors(src.pos, wp.center).dot(wp.normal);
+        if (d > 0) {
+          const mirrorPos = src.pos.clone().sub(wp.normal.clone().multiplyScalar(2 * d));
+          const vSrc = { pos: mirrorPos, phase: src.phase, amp: src.amp * wp.ref };
+          allSources.push(vSrc);
+          firstOrder.push({ src: vSrc, fromWall: wp });
+        }
+      });
+    });
+
+    // 2차 다중 반사 (현실적인 실내 정상파 구현)
+    firstOrder.forEach(item => {
+      wallPlanes.forEach(wp => {
+        if (wp === item.fromWall || wp.ref <= 0.05) return;
+        const d = new THREE.Vector3().subVectors(item.src.pos, wp.center).dot(wp.normal);
+        if (d > 0) {
+          const mirrorPos = item.src.pos.clone().sub(wp.normal.clone().multiplyScalar(2 * d));
+          allSources.push({ pos: mirrorPos, phase: item.src.phase, amp: item.src.amp * wp.ref * 0.85 });
+        }
+      });
+    });
+
+    // 장애물 표면 반사 가상 음원 추가
+    obstacles.forEach(obs => {
+      if (obs.userData.ref <= 0.05) return;
+      const box = new THREE.Box3().setFromObject(obs);
+      const faces = [
+        { n: new THREE.Vector3(-1,0,0), c: new THREE.Vector3(box.min.x, obs.position.y, obs.position.z) },
+        { n: new THREE.Vector3( 1,0,0), c: new THREE.Vector3(box.max.x, obs.position.y, obs.position.z) },
+        { n: new THREE.Vector3(0,0,-1), c: new THREE.Vector3(obs.position.x, obs.position.y, box.min.z) },
+        { n: new THREE.Vector3(0,0, 1), c: new THREE.Vector3(obs.position.x, obs.position.y, box.max.z) }
+      ];
+      baseSources.forEach(src => {
+        faces.forEach(f => {
+          const d = new THREE.Vector3().subVectors(src.pos, f.c).dot(f.n);
+          if (d > 0 && d < 2.5) {
+            const mirrorPos = src.pos.clone().sub(f.n.clone().multiplyScalar(2 * d));
+            allSources.push({ pos: mirrorPos, phase: src.phase, amp: src.amp * obs.userData.ref * 0.65 });
+          }
+        });
+      });
+    });
+
+    return allSources;
+  }
+
+  // 선분(음원 -> 입자)이 장애물 박스를 관통하는지 검사 (음영 구역 차폐 감쇠)
+  function getOcclusionFactor(sx, sy, sz, px, py, pz, obsBoxes) {
+    if (obsBoxes.length === 0) return 1.0;
+    let factor = 1.0;
+    const dx = px - sx, dy = py - sy, dz = pz - sz;
+
+    for (let i = 0; i < obsBoxes.length; i++) {
+      const b = obsBoxes[i];
+      // 슬랩(Slab) 기법 고속 레이-AABB 교차 판정
+      let tmin = 0.0, tmax = 1.0;
+
+      if (Math.abs(dx) < 1e-6) {
+        if (sx < b.minX || sx > b.maxX) continue;
+      } else {
+        let t1 = (b.minX - sx) / dx, t2 = (b.maxX - sx) / dx;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        tmin = Math.max(tmin, t1); tmax = Math.min(tmax, t2);
+        if (tmin > tmax) continue;
+      }
+
+      if (Math.abs(dy) < 1e-6) {
+        if (sy < b.minY || sy > b.maxY) continue;
+      } else {
+        let t1 = (b.minY - sy) / dy, t2 = (b.maxY - sy) / dy;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        tmin = Math.max(tmin, t1); tmax = Math.min(tmax, t2);
+        if (tmin > tmax) continue;
+      }
+
+      if (Math.abs(dz) < 1e-6) {
+        if (sz < b.minZ || sz > b.maxZ) continue;
+      } else {
+        let t1 = (b.minZ - sz) / dz, t2 = (b.maxZ - sz) / dz;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        tmin = Math.max(tmin, t1); tmax = Math.min(tmax, t2);
+        if (tmin > tmax) continue;
+      }
+
+      // 장애물에 가로막히면 반사율에 비례해 투과 파동 급감 (회절 잔여분만 통과)
+      factor *= (1.0 - b.ref * 0.85);
+    }
+    return factor;
+  }
+
+  // 특정 지점의 시간 평균 실효 진폭(RMS) 계산 (타겟 모니터링 & 자동 최적화용)
+  function evaluatePointRMS(px, py, pz, sources, obsBoxes, lambda) {
+    const k = (2 * Math.PI) / lambda;
+    let realSum = 0, imagSum = 0;
+
+    for (let j = 0; j < sources.length; j++) {
+      const s = sources[j];
+      const occ = getOcclusionFactor(s.pos.x, s.pos.y, s.pos.z, px, py, pz, obsBoxes);
+      if (occ < 0.02) continue;
+
+      const dx = px - s.pos.x, dy = py - s.pos.y, dz = pz - s.pos.z;
+      const r = Math.max(0.35, Math.sqrt(dx*dx + dy*dy + dz*dz));
+      const att = (s.amp * occ) / Math.sqrt(r);
+      const angle = k * r + s.phase;
+      realSum += att * Math.cos(angle);
+      imagSum += att * Math.sin(angle);
+    }
+    return Math.sqrt(realSum * realSum + imagSum * imagSum);
+  }
+
+  // 매 프레임 실시간 물리 엔진 업데이트
+  function updatePhysicsFrame() {
+    const lambda = SPEED_OF_SOUND / state.freq;
+    document.getElementById('hud-lambda').textContent = lambda.toFixed(2);
+
+    const sources = getActiveVirtualSources();
+    const obsBoxes = obstacles.map(o => ({
+      minX: o.position.x - o.scale.x / 2, maxX: o.position.x + o.scale.x / 2,
+      minY: o.position.y - o.scale.y / 2, maxY: o.position.y + o.scale.y / 2,
+      minZ: o.position.z - o.scale.z / 2, maxZ: o.position.z + o.scale.z / 2,
+      ref: o.userData.ref
+    }));
+
+    // 타겟 지점 RMS 실시간 표시
+    const tp = targetMesh.position;
+    const tRms = evaluatePointRMS(tp.x, tp.y, tp.z, sources, obsBoxes, lambda);
+    document.getElementById('target-rms').textContent = tRms.toFixed(3);
+
+    const k = (2 * Math.PI) / lambda;
+    const omegaT = state.time * 5.0;
+    const posAttr = pointGeo.attributes.position;
+    const colAttr = pointGeo.attributes.color;
+
+    for (let i = 0; i < TOTAL; i++) {
+      const bx = basePositions[i * 3];
+      const by = basePositions[i * 3 + 1];
+      const bz = basePositions[i * 3 + 2];
+
+      let instPressure = 0;
+      let gradX = 0, gradY = 0, gradZ = 0;
+
+      for (let j = 0; j < sources.length; j++) {
+        const s = sources[j];
+        const occ = getOcclusionFactor(s.pos.x, s.pos.y, s.pos.z, bx, by, bz, obsBoxes);
+        if (occ < 0.02) continue;
+
+        const dx = bx - s.pos.x, dy = by - s.pos.y, dz = bz - s.pos.z;
+        const r = Math.max(0.35, Math.sqrt(dx*dx + dy*dy + dz*dz));
+        const att = (s.amp * occ) / Math.sqrt(r);
+        const waveVal = att * Math.cos(k * r - omegaT + s.phase);
+
+        instPressure += waveVal;
+        const push = waveVal / r;
+        gradX += dx * push;
+        gradY += dy * push;
+        gradZ += dz * push;
+      }
+
+      posAttr.setXYZ(i, bx + gradX * 0.075, by + gradY * 0.075, bz + gradZ * 0.075);
+
+      const normP = Math.max(-1, Math.min(1, instPressure / 2.2));
+      if (normP >= 0) {
+        colAttr.setXYZ(i, 0.12 + 0.88 * normP, 0.16 + 0.06 * normP, 0.24 - 0.04 * normP);
+      } else {
+        const neg = -normP;
+        colAttr.setXYZ(i, 0.12 + 0.03 * neg, 0.16 + 0.29 * neg, 0.24 + 0.76 * neg);
+      }
+    }
+
+    posAttr.needsUpdate = true;
+    colAttr.needsUpdate = true;
+  }
+
+  // ==========================================
+  // 6. 3D 오브젝트 선택 & 인스펙터 UI 연동
+  // ==========================================
+  let selectedObject = null;
+  const wallProxy = new THREE.Object3D(); // 벽면 이동용 가상 기즈모 핸들
+  scene.add(wallProxy);
+  let lastWallProxyPos = new THREE.Vector3();
+
+  function selectObject(obj) {
+    selectedObject = obj;
+    const typeBadge = document.getElementById('insp-type');
+    const body = document.getElementById('inspector-body');
+
+    if (obj.userData.type === 'wall') {
+      const wDef = obj.userData.wallDef;
+      typeBadge.textContent = '벽면';
+      typeBadge.style.background = '#0284c7';
+      typeBadge.style.color = '#fff';
+
+      // 벽면 중심에 기즈모 부착
+      const center = new THREE.Vector3();
+      wDef.idx.forEach(i => center.add(roomCorners[i]));
+      center.multiplyScalar(0.25);
+      wallProxy.position.copy(center);
+      lastWallProxyPos.copy(center);
+      transformControls.attach(wallProxy);
+
+      body.innerHTML = `
+        <div style="font-size:12px; font-weight:700; color:#38bdf8; margin-bottom:4px;">${wDef.name}</div>
+        <div class="control-row">
+          <div class="control-header"><span>이 벽면의 독립 반사율</span><span id="insp-w-ref">${Math.round(wDef.ref*100)}%</span></div>
+          <input type="range" id="inp-w-ref" min="0" max="95" step="5" value="${Math.round(wDef.ref*100)}" />
+        </div>
+        <div class="control-row">
+          <div class="control-header"><span>벽면 가로 확장 배율 (사다리꼴 변형)</span><span id="insp-w-sw">${wDef.scaleW.toFixed(2)}x</span></div>
+          <input type="range" id="inp-w-sw" min="0.5" max="1.8" step="0.05" value="${wDef.scaleW}" />
+        </div>
+        <div class="control-row">
+          <div class="control-header"><span>벽면 세로 확장 배율 (사다리꼴 변형)</span><span id="insp-w-sh">${wDef.scaleH.toFixed(2)}x</span></div>
+          <input type="range" id="inp-w-sh" min="0.5" max="1.8" step="0.05" value="${wDef.scaleH}" />
+        </div>
+        <div style="font-size:11px; color:#94a3b8; margin-top:4px;">* XYZ 화살표로 벽면을 밀고 당기거나 배율을 조절하면 인접 4개 벽면이 빈틈없이 자동 연결됩니다.</div>
+      `;
+
+      document.getElementById('inp-w-ref').addEventListener('input', e => {
+        wDef.ref = Number(e.target.value) / 100;
+        document.getElementById('insp-w-ref').textContent = `${e.target.value}%`;
+        rebuildRoomGeometry();
+      });
+
+      const applyWallScale = () => {
+        const newSW = Number(document.getElementById('inp-w-sw').value);
+        const newSH = Number(document.getElementById('inp-w-sh').value);
+        document.getElementById('insp-w-sw').textContent = `${newSW.toFixed(2)}x`;
+        document.getElementById('insp-w-sh').textContent = `${newSH.toFixed(2)}x`;
+
+        const c = new THREE.Vector3();
+        wDef.idx.forEach(i => c.add(roomCorners[i]));
+        c.multiplyScalar(0.25);
+
+        const ratioW = newSW / wDef.scaleW;
+        const ratioH = newSH / wDef.scaleH;
+
+        // 벽면의 로컬 가로/세로 축 벡터 계산
+        const p0 = roomCorners[wDef.idx[0]], p1 = roomCorners[wDef.idx[1]], p3 = roomCorners[wDef.idx[3]];
+        const axisW = new THREE.Vector3().subVectors(p1, p0).normalize();
+        const axisH = new THREE.Vector3().subVectors(p3, p0).normalize();
+
+        wDef.idx.forEach(idx => {
+          const v = roomCorners[idx].clone().sub(c);
+          const compW = v.dot(axisW);
+          const compH = v.dot(axisH);
+          const rest = v.clone().sub(axisW.clone().multiplyScalar(compW)).sub(axisH.clone().multiplyScalar(compH));
+          roomCorners[idx].copy(c)
+            .add(rest)
+            .add(axisW.clone().multiplyScalar(compW * ratioW))
+            .add(axisH.clone().multiplyScalar(compH * ratioH));
+        });
+
+        wDef.scaleW = newSW;
+        wDef.scaleH = newSH;
+        rebuildRoomGeometry();
+      };
+
+      document.getElementById('inp-w-sw').addEventListener('input', applyWallScale);
+      document.getElementById('inp-w-sh').addEventListener('input', applyWallScale);
+
+    } else if (obj.userData.type === 'obstacle') {
+      typeBadge.textContent = '장애물';
+      typeBadge.style.background = '#e11d48';
+      typeBadge.style.color = '#fff';
+      transformControls.attach(obj);
+
+      body.innerHTML = `
+        <div style="font-size:12px; font-weight:700; color:#fda4af;">${obj.userData.name}</div>
+        <div class="control-row">
+          <div class="control-header"><span>가로 길이 (X)</span><span id="insp-o-w">${obj.scale.x.toFixed(1)} m</span></div>
+          <input type="range" id="inp-o-w" min="0.2" max="4.0" step="0.1" value="${obj.scale.x}" />
+        </div>
+        <div class="control-row">
+          <div class="control-header"><span>높이 (Y)</span><span id="insp-o-h">${obj.scale.y.toFixed(1)} m</span></div>
+          <input type="range" id="inp-o-h" min="0.2" max="3.0" step="0.1" value="${obj.scale.y}" />
+        </div>
+        <div class="control-row">
+          <div class="control-header"><span>세로 깊이 (Z)</span><span id="insp-o-d">${obj.scale.z.toFixed(1)} m</span></div>
+          <input type="range" id="inp-o-d" min="0.2" max="4.0" step="0.1" value="${obj.scale.z}" />
+        </div>
+        <div class="control-row">
+          <div class="control-header"><span>장애물 독립 반사율 (차폐 강도)</span><span id="insp-o-ref">${Math.round(obj.userData.ref*100)}%</span></div>
+          <input type="range" id="inp-o-ref" min="0" max="95" step="5" value="${Math.round(obj.userData.ref*100)}" />
+        </div>
+        <button class="danger" id="btn-del-obs" style="margin-top:4px;">이 장애물 삭제 (Delete)</button>
+      `;
+
+      document.getElementById('inp-o-w').addEventListener('input', e => {
+        obj.scale.x = Number(e.target.value);
+        document.getElementById('insp-o-w').textContent = `${obj.scale.x.toFixed(1)} m`;
+      });
+      document.getElementById('inp-o-h').addEventListener('input', e => {
+        obj.scale.y = Number(e.target.value);
+        document.getElementById('insp-o-h').textContent = `${obj.scale.y.toFixed(1)} m`;
+      });
+      document.getElementById('inp-o-d').addEventListener('input', e => {
+        obj.scale.z = Number(e.target.value);
+        document.getElementById('insp-o-d').textContent = `${obj.scale.z.toFixed(1)} m`;
+      });
+      document.getElementById('inp-o-ref').addEventListener('input', e => {
+        obj.userData.ref = Number(e.target.value) / 100;
+        document.getElementById('insp-o-ref').textContent = `${e.target.value}%`;
+      });
+      document.getElementById('btn-del-obs').addEventListener('click', () => removeObstacle(obj));
+
+    } else {
+      // 스피커 또는 타겟
+      typeBadge.textContent = obj.userData.type === 'speaker' ? '음원' : '타겟';
+      typeBadge.style.background = '#059669';
+      typeBadge.style.color = '#fff';
+      transformControls.attach(obj);
+
+      body.innerHTML = `
+        <div style="font-size:12px; font-weight:700; color:#34d399;">${obj.userData.name}</div>
+        <div style="font-size:11.5px; color:#cbd5e1; margin-top:4px;">
+          3D 화면의 <strong>빨강(X) · 초록(Y) · 파랑(Z) 화살표</strong>를 드래그하여 위치를 자유롭게 이동하세요.
+        </div>
+      `;
+    }
+
+    rebuildRoomGeometry();
+  }
+
+  function deselectObject() {
+    selectedObject = null;
+    transformControls.detach();
+    document.getElementById('insp-type').textContent = '미선택';
+    document.getElementById('insp-type').style.background = '#334155';
+    document.getElementById('inspector-body').innerHTML = `<div class="inspector-empty">3D 화면에서 벽면, 장애물, 스피커 또는 초록색 타겟을 클릭하세요.</div>`;
+    rebuildRoomGeometry();
+  }
+
+  // 기즈모로 벽면을 밀고 당길 때 꼭짓점 4개 동시 이동 -> 인접 벽면 자동 사다리꼴 연결
+  transformControls.addEventListener('objectChange', () => {
+    if (selectedObject && selectedObject.userData.type === 'wall') {
+      const delta = new THREE.Vector3().subVectors(wallProxy.position, lastWallProxyPos);
+      selectedObject.userData.wallDef.idx.forEach(idx => {
+        roomCorners[idx].add(delta);
+      });
+      lastWallProxyPos.copy(wallProxy.position);
+      rebuildRoomGeometry();
+    }
+  });
+
+  // Raycaster 클릭 선택
+  const raycaster = new THREE.Raycaster();
+  const mouse = new THREE.Vector2();
+  let pointerDownPos = { x: 0, y: 0 };
+
+  renderer.domElement.addEventListener('pointerdown', (e) => {
+    pointerDownPos = { x: e.clientX, y: e.clientY };
+  });
+
+  renderer.domElement.addEventListener('pointerup', (e) => {
+    if (Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y) > 4) return;
+    if (transformControls.dragging) return;
+
+    const rect = renderer.domElement.getBoundingClientRect();
+    mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+    raycaster.setFromCamera(mouse, camera);
+    const hits = raycaster.intersectObjects([...selectableObjects, ...wallMeshes], false);
+    if (hits.length > 0) {
+      selectObject(hits[0].object);
+    } else {
+      deselectObject();
+    }
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if ((e.key === 'Delete' || e.key === 'Backspace') && selectedObject && selectedObject.userData.type === 'obstacle') {
+      removeObstacle(selectedObject);
+    }
+  });
+
+  // ==========================================
+  // 7. 산공/컴공 자동 최적화 알고리즘 (Simulated Annealing / Random Search)
+  // ==========================================
+  function runOptimization(mode) {
+    const statusEl = document.getElementById('opt-status');
+    statusEl.innerHTML = `<span style="color:#38bdf8;">최적의 스피커 위치 및 위상차 탐색 중...</span>`;
+
+    setTimeout(() => {
+      const lambda = SPEED_OF_SOUND / state.freq;
+      const tp = targetMesh.position;
+      const obsBoxes = obstacles.map(o => ({
+        minX: o.position.x - o.scale.x / 2, maxX: o.position.x + o.scale.x / 2,
+        minY: o.position.y - o.scale.y / 2, maxY: o.position.y + o.scale.y / 2,
+        minZ: o.position.z - o.scale.z / 2, maxZ: o.position.z + o.scale.z / 2,
+        ref: o.userData.ref
+      }));
+
+      // 공간 경계 바운딩 박스
+      const roomBox = new THREE.Box3().setFromPoints(roomCorners);
+      const minX = roomBox.min.x + 0.4, maxX = roomBox.max.x - 0.4;
+      const minY = roomBox.min.y + 0.4, maxY = roomBox.max.y - 0.4;
+      const minZ = roomBox.min.z + 0.4, maxZ = roomBox.max.z - 0.4;
+
+      let bestScore = mode === 'boost' ? -Infinity : Infinity;
+      let bestS1 = s1Mesh.position.clone();
+      let bestS2 = s2Mesh.position.clone();
+      let bestPhase = state.phase2;
+
+      // 350회 다중 시작점 탐색 + 국소 미세 조정
+      for (let iter = 0; iter < 350; iter++) {
+        if (iter < 250) {
+          s1Mesh.position.set(
+            minX + Math.random() * (maxX - minX),
+            minY + Math.random() * (maxY - minY),
+            minZ + Math.random() * (maxZ - minZ)
+          );
+          s2Mesh.position.set(
+            minX + Math.random() * (maxX - minX),
+            minY + Math.random() * (maxY - minY),
+            minZ + Math.random() * (maxZ - minZ)
+          );
+          state.phase2 = Math.floor(Math.random() * 24) * 15;
+        } else {
+          // 최적해 주변 미세 담금질 탐색
+          s1Mesh.position.set(
+            THREE.MathUtils.clamp(bestS1.x + (Math.random() - 0.5) * 0.6, minX, maxX),
+            THREE.MathUtils.clamp(bestS1.y + (Math.random() - 0.5) * 0.4, minY, maxY),
+            THREE.MathUtils.clamp(bestS1.z + (Math.random() - 0.5) * 0.6, minZ, maxZ)
+          );
+          s2Mesh.position.set(
+            THREE.MathUtils.clamp(bestS2.x + (Math.random() - 0.5) * 0.6, minX, maxX),
+            THREE.MathUtils.clamp(bestS2.y + (Math.random() - 0.5) * 0.4, minY, maxY),
+            THREE.MathUtils.clamp(bestS2.z + (Math.random() - 0.5) * 0.6, minZ, maxZ)
+          );
+          state.phase2 = (bestPhase + (Math.floor(Math.random() * 5) - 2) * 15 + 360) % 360;
+        }
+
+        const sources = getActiveVirtualSources();
+        const rms = evaluatePointRMS(tp.x, tp.y, tp.z, sources, obsBoxes, lambda);
+
+        if ((mode === 'boost' && rms > bestScore) || (mode === 'cancel' && rms < bestScore)) {
+          bestScore = rms;
+          bestS1.copy(s1Mesh.position);
+          bestS2.copy(s2Mesh.position);
+          bestPhase = state.phase2;
+        }
+      }
+
+      // 최적 좌표 적용
+      s1Mesh.position.copy(bestS1);
+      s2Mesh.position.copy(bestS2);
+      state.phase2 = bestPhase;
+      document.getElementById('slider-phase').value = bestPhase;
+      document.getElementById('val-phase').textContent = `${bestPhase}°`;
+
+      const label = mode === 'boost' ? '보강 간섭 최대화' : '상쇄 간섭(사각지대) 최적화';
+      statusEl.innerHTML = `<strong style="color:#34d399;">[${label} 완료]</strong> 목표 지점 실효 음압: <strong>${bestScore.toFixed(3)}</strong> (위상차 ${bestPhase}°)`;
+    }, 30);
+  }
+
+  // ==========================================
+  // 8. 기본 UI 컨트롤 이벤트
+  // ==========================================
+  document.getElementById('slider-freq').addEventListener('input', e => {
+    state.freq = Number(e.target.value);
+    document.getElementById('val-freq').textContent = `${state.freq} Hz`;
+  });
+  document.getElementById('slider-phase').addEventListener('input', e => {
+    state.phase2 = Number(e.target.value);
+    document.getElementById('val-phase').textContent = `${state.phase2}°`;
+  });
+  document.getElementById('slider-global-ref').addEventListener('input', e => {
+    const val = Number(e.target.value) / 100;
+    document.getElementById('val-global-ref').textContent = `${e.target.value}%`;
+    wallDefs.forEach(w => w.ref = val);
+    if (selectedObject && selectedObject.userData.type === 'wall') selectObject(selectedObject);
+    else rebuildRoomGeometry();
+  });
+  document.getElementById('slider-speed').addEventListener('input', e => {
+    state.speed = Number(e.target.value);
+    document.getElementById('val-speed').textContent = `${state.speed.toFixed(1)}x`;
+  });
+
+  document.getElementById('btn-add-obs').addEventListener('click', () => addObstacle());
+  document.getElementById('btn-reset-room').addEventListener('click', () => {
+    while (obstacles.length > 0) removeObstacle(obstacles[0]);
+    deselectObject();
+    initDefaultRoom();
+  });
+
+  document.getElementById('btn-opt-boost').addEventListener('click', () => runOptimization('boost'));
+  document.getElementById('btn-opt-cancel').addEventListener('click', () => runOptimization('cancel'));
+
+  window.addEventListener('resize', () => {
+    camera.aspect = container.clientWidth / container.clientHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(container.clientWidth, container.clientHeight);
+  });
+
+  // 실행 시작
+  initDefaultRoom();
+  const clock = new THREE.Clock();
+  function animate() {
+    requestAnimationFrame(animate);
+    const dt = clock.getDelta();
+    state.time += dt * state.speed;
+    orbit.update();
+    updatePhysicsFrame();
+    renderer.render(scene, camera);
+  }
+  animate();
+</script>
+</body>
+</html>

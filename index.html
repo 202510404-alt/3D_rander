@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <title>3D 음파 간섭 물리 엔진 PRO (Step 2: 완성판)</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/TransformControls.js"></script>
+</head>
+<body>
+
+<div id="canvas-container">
+  <!-- 좌측 상단 기본 안내 -->
+  <div id="hud">
+    <div><strong>3D 음향 물리 엔진 PRO</strong> | 활성 입자: <span id="hud-particles" style="color:#38bdf8; font-weight:700;">0</span>개 (밀도 자동 유지)</div>
+    <div>• <strong>오브젝트 클릭:</strong> 마이크·음원·장애물·벽면 선택 (XYZ 화살표로 이동, 방 밖 이동 가능)</div>
+    <div>• <strong>색상:</strong> <span style="color:#f87171;">빨강(+음압)</span> ↔ <span style="color:#60a5fa;">파랑(-음압)</span> | <strong>정지 입자:</strong> 상쇄 간섭 마디</div>
+  </div>
+
+  <!-- 좌측 하단: 마이크 위치 실시간 수식 대입 패널 -->
+  <div id="formula-hud">
+    <div class="formula-title">
+      <span>📐 청취 마이크 실시간 물리 수식 대입</span>
+      <span id="interference-badge" class="badge" style="background:#334155; color:#cbd5e1;">음원 대기 중</span>
+    </div>
+    <div id="formula-content">
+      <div class="formula-empty">우측에서 [+ 음원 추가]를 눌러 음원을 배치하면 마이크 위치 기준 실시간 공식과 대입값이 표시됩니다.</div>
+    </div>
+  </div>
+</div>
+
+<div id="ui-panel">
+  <h1>3D 음파 간섭 & 공간 최적화 엔진</h1>
+
+  <!-- 1. 전역 시뮬레이션 & 벽면 반사·흡수율 -->
+  <div class="section">
+    <div class="section-title">1. 시뮬레이션 환경 & 전체 벽면 설정</div>
+    <div class="control-row">
+      <div class="control-header"><span>전체 벽면 일괄 반사율 (R)</span><span class="unit-label">%</span></div>
+      <div class="input-pair">
+        <input type="range" id="slider-global-ref" min="0" max="100" step="1" value="80" />
+        <input type="number" id="num-global-ref" min="0" max="100" step="1" value="80" />
+      </div>
+    </div>
+    <div class="control-row">
+      <div class="control-header"><span>전체 벽면 일괄 흡수율 (A)</span><span class="unit-label">%</span></div>
+      <div class="input-pair">
+        <input type="range" id="slider-global-abs" min="0" max="100" step="1" value="15" />
+        <input type="number" id="num-global-abs" min="0" max="100" step="1" value="15" />
+      </div>
+    </div>
+    <div style="font-size:11px; color:#94a3b8; display:flex; justify-content:space-between; background:#0f172a; padding:4px 8px; border-radius:4px;">
+      <span>자동 투과(유출)율 T = 100% - R - A :</span>
+      <strong id="global-trans-label" style="color:#38bdf8;">5%</strong>
+    </div>
+    <div class="control-row">
+      <div class="control-header"><span>파동 전파 속도 (시간 배속)</span><span class="unit-label">x</span></div>
+      <div class="input-pair">
+        <input type="range" id="slider-speed" min="0.0" max="2.5" step="0.1" value="1.0" />
+        <input type="number" id="num-speed" min="0.0" max="5.0" step="0.1" value="1.0" />
+      </div>
+    </div>
+    <div class="control-row">
+      <div class="control-header"><span>공기 점성 감쇠율 (고립계 에너지 손실)</span><span class="unit-label">%</span></div>
+      <div class="input-pair">
+        <input type="range" id="slider-damping" min="0" max="10" step="0.5" value="1.0" />
+        <input type="number" id="num-damping" min="0" max="20" step="0.5" value="1.0" />
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. 공간 오브젝트 편집 -->
+  <div class="section">
+    <div class="section-title">2. 공간 에디터 (개별 음원 & 장애물)</div>
+    <div class="btn-row">
+      <button class="primary" id="btn-add-spk">+ 음원 추가</button>
+      <button class="primary" id="btn-add-obs">+ 장애물 추가</button>
+    </div>
+    <div class="btn-row">
+      <button id="btn-reset-room">공간 전체 초기화 (마이크만 남김)</button>
+    </div>
+  </div>
+
+  <!-- 3. 선택된 오브젝트 인스펙터 -->
+  <div class="section" id="inspector-section">
+    <div class="section-title">
+      <span>3. 선택 오브젝트 인스펙터</span>
+      <span id="insp-type" class="badge" style="background:#334155; color:#94a3b8;">미선택</span>
+    </div>
+    <div id="inspector-body">
+      <div class="inspector-empty">3D 화면에서 마이크, 음원, 장애물 또는 벽면을 클릭하세요.<br/>(음원을 클릭하면 진동수·파장·위상·진폭·좌표를 개별 제어합니다)</div>
+    </div>
+  </div>
+
+  <!-- 4. 청취 마이크 지점 자동 최적화 -->
+  <div class="section">
+    <div class="section-title">4. 청취 마이크(초록 큐브) 자동 최적화</div>
+    <div class="stat-box">
+      <span>마이크 지점 실효 음압(RMS):</span>
+      <strong id="target-rms" style="color:#34d399;">0.000 Pa</strong>
+    </div>
+    <div class="btn-row">
+      <button class="opt-boost" id="btn-opt-boost">보강 간섭 최대화</button>
+      <button class="opt-cancel" id="btn-opt-cancel">상쇄 간섭(무음) 최적화</button>
+    </div>
+    <div id="opt-status" style="font-size:11px; color:#94a3b8; line-height:1.4;">
+      음원을 2개 이상 추가한 뒤 버튼을 누르면 마이크 위치 기준 최적 좌표와 위상을 탐색합니다.
+    </div>
+  </div>
+</div>
+
+<script src="physics.js"></script>
+<script src="room.js"></script>
+<script src="main.js"></script>
+</body>
+</html>
