@@ -518,7 +518,34 @@ function updateFormulaHUD(now, micInstP, micRmsP, micDispMag, avgWallRef, avgWal
     const phasePathShift = ((deltaPhase0 > 180 ? 360 - deltaPhase0 : deltaPhase0) / 360) * lam1;
     const halfWaveMultiple = (deltaR + phasePathShift) / halfLam;
 
-    // 모든 음원이 간섭 없이 에너지 합(제곱합 루트)으로 도달했을 때의 기준 음압 P_ref 계산
+    // 벽면 1차 반사·장애물 투과를 반영한 무간섭 기준 에너지(제곱합 루트) P_ref 계산
+    const roomCenterRef = new THREE.Vector3();
+    const cCorners = roomMgr.roomCorners;
+    if (cCorners && cCorners.length >= 8) {
+      for (let cIdx = 0; cIdx < 8; cIdx++) roomCenterRef.add(cCorners[cIdx]);
+      roomCenterRef.multiplyScalar(1 / 8);
+    }
+    const refWallPlanes = [];
+    if (cCorners && cCorners.length >= 8 && roomMgr.wallDefs) {
+      for (let w = 0; w < roomMgr.wallDefs.length; w++) {
+        const wDef = roomMgr.wallDefs[w];
+        const ref = wDef.ref || 0;
+        if (ref <= 0.005) continue;
+        const p0 = cCorners[wDef.idx[0]];
+        const p1 = cCorners[wDef.idx[1]];
+        const p2 = cCorners[wDef.idx[2]];
+        const normal = new THREE.Vector3()
+          .subVectors(p1, p0)
+          .cross(new THREE.Vector3().subVectors(p2, p0));
+        if (normal.lengthSq() < 1e-8) continue;
+        normal.normalize();
+        if (normal.dot(new THREE.Vector3().subVectors(roomCenterRef, p0)) < 0) {
+          normal.negate();
+        }
+        refWallPlanes.push({ point: p0, normal, ref });
+      }
+    }
+
     let powerRef = 0;
     for (let i = 0; i < speakers.length; i++) {
       const sp = speakers[i];
@@ -533,12 +560,21 @@ function updateFormulaHUD(now, micInstP, micRmsP, micDispMag, avgWallRef, avgWal
           trans *= Math.max(0, 1.0 - rObs - aObs);
         }
       }
-      // FDTD 격자 주입 스케일에 맞춘 기준 진폭 환산
-      const pSingle = (spAmp * trans * 0.58) / dist;
+      const pSingle = (spAmp * trans) / dist;
       powerRef += pSingle * pSingle;
+
+      for (let wp = 0; wp < refWallPlanes.length; wp++) {
+        const { point, normal, ref } = refWallPlanes[wp];
+        const signedDist = new THREE.Vector3().subVectors(sp.position, point).dot(normal);
+        if (signedDist <= 0) continue;
+        const mirroredPos = sp.position.clone().addScaledVector(normal, -2 * signedDist);
+        const rMir = Math.max(0.05, mirroredPos.distanceTo(mp));
+        const pRefl = (spAmp * ref) / rMir;
+        powerRef += pRefl * pRefl;
+      }
     }
-    const pRef = Math.max(0.02, Math.sqrt(powerRef));
-    const energyRatio = micRmsP / pRef; // 기준 에너지 대비 실제 FDTD 측정 비율
+    const pRef = Math.max(1e-4, Math.sqrt(powerRef));
+    const energyRatio = micRmsP / pRef;
 
     const isSameFreq = Math.abs(f1 - f2) < 1.5;
 
@@ -688,10 +724,11 @@ function updatePhysicsFrame(now, scaledDt) {
         const gy = (iy > 0 && iy < ny - 1) ? (pC[i - strideY] - pC[i + strideY]) * 0.5 : 0;
         const gz = (iz > 0 && iz < nz - 1) ? (pC[i - 1]       - pC[i + 1])       * 0.5 : 0;
 
-        // 1m 스케일에 맞춘 입자 변위 크기(최대 0.025m)
-        let dispX = gx * 0.018;
-        let dispY = gy * 0.018;
-        let dispZ = gz * 0.018;
+        // 시각적 입자 변위 민감도(최대 0.025m 클램프)
+        const dispGain = 0.024;
+        let dispX = gx * dispGain;
+        let dispY = gy * dispGain;
+        let dispZ = gz * dispGain;
 
         const mag = Math.hypot(dispX, dispY, dispZ);
         if (mag > 0.025) {
@@ -703,7 +740,9 @@ function updatePhysicsFrame(now, scaledDt) {
         posAttr.setXYZ(i, bx + dispX, by + dispY, bz + dispZ);
 
         if (state.viewMode === 'pressure') {
-          const normP = Math.max(-1, Math.min(1, instP / 0.75));
+          // 순간 음압(밀·소) 색상 민감도
+          const pressSens = 0.55;
+          const normP = Math.max(-1, Math.min(1, instP / pressSens));
           if (normP >= 0) {
             colAttr.setXYZ(i, 0.12 + 0.88 * normP, 0.16 + 0.06 * normP, 0.24 - 0.04 * normP);
           } else {
@@ -711,10 +750,17 @@ function updatePhysicsFrame(now, scaledDt) {
             colAttr.setXYZ(i, 0.12 + 0.03 * neg, 0.16 + 0.29 * neg, 0.24 + 0.76 * neg);
           }
         } else {
-          // 보강·상쇄 모드: 셀별 누적 실효 음압(rmsVal) 상대 세기로 표시 (낮음/상쇄 쪽 = 어두운 청록·남색, 높음/보강 쪽 = 밝은 노랑·주황)
+          // 보강·상쇄 모드 색상 민감도 (방 최대 rms 기준 대비 대비 강조)
+          let maxFieldRms = 1e-4;
+          if (rmsArr) {
+            for (let rIdx = 0; rIdx < rmsArr.length; rIdx++) {
+              if (rmsArr[rIdx] > maxFieldRms) maxFieldRms = rmsArr[rIdx];
+            }
+          }
           const cellRms = rmsArr ? rmsArr[i] : 0;
-          const refScale = Math.max(0.05, micRmsP * 1.5);
-          const t = Math.max(0, Math.min(1, cellRms / refScale));
+          const interfSens = 0.85;
+          const rawT = Math.max(0, Math.min(1, cellRms / (maxFieldRms * interfSens)));
+          const t = Math.pow(rawT, 0.7);
           colAttr.setXYZ(
             i,
             0.10 + 0.90 * t,
@@ -927,12 +973,12 @@ function runOptimization(mode) {
     s2.userData.phase = Math.round(s2.userData.phase) % 360;
     if (selectedObject === s1 || selectedObject === s2) selectObject(selectedObject);
 
-    // FDTD 파동 필드 리셋 후 90스텝 즉시 전파(워밍업)
+    // FDTD 파동 필드 리셋 후 360스텝 전파(워밍업: 반사파 형성 및 RMS 지수이동평균 수렴 확보)
     const fdtd = PhysicsEngine.fdtd;
     fdtd.resetFields();
     const wallProps = {};
     roomMgr.wallDefs.forEach(w => { wallProps[w.id] = { ref: w.ref, abs: w.abs }; });
-    for (let wStep = 0; wStep < 90; wStep++) {
+    for (let wStep = 0; wStep < 360; wStep++) {
       state.time += FIXED_SIM_DT;
       fdtd.step(roomMgr.speakers, roomMgr.basePositions, wallProps, state.damping, state.time);
     }
