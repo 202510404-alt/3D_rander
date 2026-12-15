@@ -863,47 +863,58 @@ function runOptimization(mode) {
     const a1 = Math.max(0.1, s1.userData.amp !== undefined ? s1.userData.amp : 1.0);
     const a2 = Math.max(0.1, s2.userData.amp !== undefined ? s2.userData.amp : 1.0);
 
-    // 4. [1단계] 해석적 초기해 도출 (방 중심 방향 벡터 기준 대칭 배치)
+    // 4. [1단계] 다중 각도·반경·위상 후보 생성 (다양한 피크/골짜기 탐색용)
     const dirVec = new THREE.Vector3().subVectors(roomCenter, mp);
     dirVec.y = 0;
     if (dirVec.lengthSq() < 0.01) dirVec.set(1, 0, 0);
     dirVec.normalize();
-    const perpVec = new THREE.Vector3(-dirVec.z, 0, dirVec.x);
+    const baseAngle = Math.atan2(dirVec.z, dirVec.x);
+    const basePhase1 = s1.userData.phase || 0;
 
-    if (mode === 'boost') {
-      s1.position.copy(mp).addScaledVector(perpVec, -baseRadius);
-      s2.position.copy(mp).addScaledVector(perpVec,  baseRadius);
+    const placePairAt = (angleRad, r1Val, r2Val, phase2Val) => {
+      const cosA = Math.cos(angleRad);
+      const sinA = Math.sin(angleRad);
+      s1.position.set(mp.x - cosA * r1Val, s1.position.y, mp.z - sinA * r1Val);
+      s2.position.set(mp.x + cosA * r2Val, s2.position.y, mp.z + sinA * r2Val);
       keepClearOfMic(s1.position, minMicDist1);
       keepClearOfMic(s2.position, minMicDist2);
       clampInsideRoom(s1.position);
       clampInsideRoom(s2.position);
       keepClearOfMic(s1.position, minMicDist1);
       keepClearOfMic(s2.position, minMicDist2);
-      s2.userData.phase = s1.userData.phase || 0;
-    } else {
-      let r1Target = baseRadius;
-      let r2Target = r1Target * (a2 / a1);
-      if (r2Target < minMicDist2) {
-        const scale = minMicDist2 / r2Target;
-        r1Target *= scale;
-        r2Target *= scale;
+      s2.userData.phase = ((phase2Val % 360) + 360) % 360;
+    };
+
+    const candidateSeeds = [];
+    const angleOffsets = [0, Math.PI * 0.25, Math.PI * 0.5, Math.PI * 0.75];
+    const radiusScales = [0.7, 1.0, 1.35];
+
+    for (let aIdx = 0; aIdx < angleOffsets.length; aIdx++) {
+      const ang = baseAngle + angleOffsets[aIdx];
+      for (let rIdx = 0; rIdx < radiusScales.length; rIdx++) {
+        const scR = radiusScales[rIdx];
+        if (mode === 'boost') {
+          const rVal = Math.max(minMicDist + 0.05, baseRadius * scR);
+          candidateSeeds.push({ ang, r1: rVal, r2: rVal, p2: basePhase1 });
+        } else {
+          let r1T = Math.max(minMicDist1 + 0.05, baseRadius * scR);
+          let r2T = r1T * (a2 / a1);
+          if (r2T < minMicDist2) {
+            const fix = minMicDist2 / r2T;
+            r1T *= fix;
+            r2T *= fix;
+          }
+          placePairAt(ang, r1T, r2T, 0);
+          const actualR1 = mp.distanceTo(s1.position);
+          const actualR2 = mp.distanceTo(s2.position);
+          const pathPhaseDeg = (((actualR1 - actualR2) / lambda) * 360) % 360;
+          const p2Cancel = Math.round((basePhase1 + pathPhaseDeg + 180 + 720) % 360);
+          candidateSeeds.push({ ang, r1: r1T, r2: r2T, p2: p2Cancel });
+        }
       }
-      s1.position.copy(mp).addScaledVector(perpVec, -r1Target);
-      s2.position.copy(mp).addScaledVector(perpVec,  r2Target);
-      keepClearOfMic(s1.position, minMicDist1);
-      keepClearOfMic(s2.position, minMicDist2);
-      clampInsideRoom(s1.position);
-      clampInsideRoom(s2.position);
-      keepClearOfMic(s1.position, minMicDist1);
-      keepClearOfMic(s2.position, minMicDist2);
-
-      const actualR1 = mp.distanceTo(s1.position);
-      const actualR2 = mp.distanceTo(s2.position);
-      const pathPhaseDeg = (((actualR1 - actualR2) / lambda) * 360) % 360;
-      s2.userData.phase = Math.round(((s1.userData.phase || 0) + pathPhaseDeg + 180 + 720) % 360);
     }
 
-    // 5. [2단계] 벽면 반사 반영 목적 함수 L에 대한 수치 미분 경사하강법(Gradient Descent)
+    // 5. [2단계] 후보별 경사하강법 수렴 후 가장 높은 피크(최저 손실) 채택
     const evaluateLoss = () => {
       const rms = PhysicsEngine.evaluateAnalyticalRMS(
         mp.x, mp.y, mp.z, roomMgr.speakers, roomMgr.obstacles, roomMgr.roomCorners, roomMgr.wallDefs
@@ -921,56 +932,77 @@ function runOptimization(mode) {
     };
 
     const eps = Math.max(0.01, minRoomDim * 0.005);
-    let lr = Math.max(0.03, minRoomDim * 0.025);
-    const maxIters = 85;
+    const maxIters = 110;
+    let bestResult = null;
 
-    for (let step = 0; step < maxIters; step++) {
-      const currentLoss = evaluateLoss();
-      const targets = [
-        { obj: s1.position, key: 'x', delta: eps },
-        { obj: s1.position, key: 'z', delta: eps },
-        { obj: s2.position, key: 'x', delta: eps },
-        { obj: s2.position, key: 'z', delta: eps },
-        { obj: s2.userData, key: 'phase', delta: 2.0 }
-      ];
+    for (let cIdx = 0; cIdx < candidateSeeds.length; cIdx++) {
+      const seed = candidateSeeds[cIdx];
+      placePairAt(seed.ang, seed.r1, seed.r2, seed.p2);
+      let lr = Math.max(0.035, minRoomDim * 0.03);
 
-      const grads = [];
-      for (let t = 0; t < targets.length; t++) {
-        const item = targets[t];
-        const orig = item.obj[item.key];
-        item.obj[item.key] = orig + item.delta;
-        const lossPlus = evaluateLoss();
-        item.obj[item.key] = orig;
-        grads.push((lossPlus - currentLoss) / item.delta);
+      for (let step = 0; step < maxIters; step++) {
+        const currentLoss = evaluateLoss();
+        const targets = [
+          { obj: s1.position, key: 'x', delta: eps },
+          { obj: s1.position, key: 'z', delta: eps },
+          { obj: s2.position, key: 'x', delta: eps },
+          { obj: s2.position, key: 'z', delta: eps },
+          { obj: s2.userData, key: 'phase', delta: 2.0 }
+        ];
+
+        const grads = [];
+        for (let t = 0; t < targets.length; t++) {
+          const item = targets[t];
+          const orig = item.obj[item.key];
+          item.obj[item.key] = orig + item.delta;
+          const lossPlus = evaluateLoss();
+          item.obj[item.key] = orig;
+          grads.push((lossPlus - currentLoss) / item.delta);
+        }
+
+        const backup = [s1.position.clone(), s2.position.clone(), s2.userData.phase];
+
+        for (let t = 0; t < targets.length; t++) {
+          const item = targets[t];
+          const stepScale = item.key === 'phase' ? lr * 45 : lr;
+          const nextVal = item.obj[item.key] - stepScale * grads[t];
+          item.obj[item.key] = item.key === 'phase'
+            ? ((nextVal % 360) + 360) % 360
+            : nextVal;
+        }
+        clampInsideRoom(s1.position);
+        clampInsideRoom(s2.position);
+        keepClearOfMic(s1.position, minMicDist1);
+        keepClearOfMic(s2.position, minMicDist2);
+        clampInsideRoom(s1.position);
+        clampInsideRoom(s2.position);
+
+        if (evaluateLoss() > currentLoss) {
+          s1.position.copy(backup[0]);
+          s2.position.copy(backup[1]);
+          s2.userData.phase = backup[2];
+          lr *= 0.5;
+        }
+        if (lr < 0.001) break;
       }
 
-      const backup = [s1.position.clone(), s2.position.clone(), s2.userData.phase];
-
-      for (let t = 0; t < targets.length; t++) {
-        const item = targets[t];
-        const stepScale = item.key === 'phase' ? lr * 45 : lr;
-        const nextVal = item.obj[item.key] - stepScale * grads[t];
-        item.obj[item.key] = item.key === 'phase'
-          ? ((nextVal % 360) + 360) % 360
-          : nextVal;
+      s2.userData.phase = Math.round(s2.userData.phase) % 360;
+      const finalLoss = evaluateLoss();
+      if (!bestResult || finalLoss < bestResult.loss) {
+        bestResult = {
+          loss: finalLoss,
+          s1Pos: s1.position.clone(),
+          s2Pos: s2.position.clone(),
+          phase2: s2.userData.phase
+        };
       }
-      clampInsideRoom(s1.position);
-      clampInsideRoom(s2.position);
-      keepClearOfMic(s1.position, minMicDist1);
-      keepClearOfMic(s2.position, minMicDist2);
-      clampInsideRoom(s1.position);
-      clampInsideRoom(s2.position);
-
-      if (evaluateLoss() > currentLoss) {
-        s1.position.copy(backup[0]);
-        s2.position.copy(backup[1]);
-        s2.userData.phase = backup[2];
-        lr *= 0.5;
-      }
-      if (lr < 0.0015) break;
     }
 
-    s2.userData.phase = Math.round(s2.userData.phase) % 360;
+    if (bestResult) {
+      s1.position.copy(bestResult.s1Pos);
+      s2.position.copy(bestResult.s2Pos);
+      s2.userData.phase = bestResult.phase2;
+    }
     if (selectedObject === s1 || selectedObject === s2) selectObject(selectedObject);
 
     // FDTD 파동 필드 리셋 후 360스텝 전파(워밍업: 반사파 형성 및 RMS 지수이동평균 수렴 확보)
