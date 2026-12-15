@@ -34,7 +34,8 @@ const roomMgr = new RoomManager(scene);
 const state = {
   speed: 1.0,
   damping: 1.0,
-  time: 0
+  time: 0,
+  viewMode: 'pressure' // 'pressure'(밀·소: 순간 음압) | 'interference'(보강·상쇄: RMS 세기)
 };
 
 let selectedObject = null;
@@ -701,12 +702,25 @@ function updatePhysicsFrame(now, scaledDt) {
 
         posAttr.setXYZ(i, bx + dispX, by + dispY, bz + dispZ);
 
-        const normP = Math.max(-1, Math.min(1, instP / 0.75));
-        if (normP >= 0) {
-          colAttr.setXYZ(i, 0.12 + 0.88 * normP, 0.16 + 0.06 * normP, 0.24 - 0.04 * normP);
+        if (state.viewMode === 'pressure') {
+          const normP = Math.max(-1, Math.min(1, instP / 0.75));
+          if (normP >= 0) {
+            colAttr.setXYZ(i, 0.12 + 0.88 * normP, 0.16 + 0.06 * normP, 0.24 - 0.04 * normP);
+          } else {
+            const neg = -normP;
+            colAttr.setXYZ(i, 0.12 + 0.03 * neg, 0.16 + 0.29 * neg, 0.24 + 0.76 * neg);
+          }
         } else {
-          const neg = -normP;
-          colAttr.setXYZ(i, 0.12 + 0.03 * neg, 0.16 + 0.29 * neg, 0.24 + 0.76 * neg);
+          // 보강·상쇄 모드: 셀별 누적 실효 음압(rmsVal) 상대 세기로 표시 (낮음/상쇄 쪽 = 어두운 청록·남색, 높음/보강 쪽 = 밝은 노랑·주황)
+          const cellRms = rmsArr ? rmsArr[i] : 0;
+          const refScale = Math.max(0.05, micRmsP * 1.5);
+          const t = Math.max(0, Math.min(1, cellRms / refScale));
+          colAttr.setXYZ(
+            i,
+            0.10 + 0.90 * t,
+            0.18 + 0.62 * t * (1.0 - 0.25 * t),
+            0.34 * (1.0 - t) + 0.12 * t
+          );
         }
       }
     }
@@ -1051,6 +1065,47 @@ window.addEventListener('resize', () => {
     wallVisBtn.style.color = isTransparentWall ? '#ffffff' : '#38bdf8';
     applyWallVisualOpacity();
   });
+
+  // 오른쪽 패널(#btn-reset-room과 같은 영역)에 밀·소 / 보강·상쇄 보기 모드 전환 버튼 추가
+  const modeBox = document.createElement('div');
+  modeBox.style.cssText = 'margin-top:6px; display:flex; gap:6px;';
+
+  const btnPressureMode = document.createElement('button');
+  btnPressureMode.type = 'button';
+  btnPressureMode.id = 'btn-mode-pressure';
+  btnPressureMode.textContent = '밀·소 모드';
+  btnPressureMode.style.cssText = 'flex:1; background:#0284c7; border:1px solid #38bdf8; color:#ffffff; font-size:11.5px; padding:5px 6px; border-radius:4px; cursor:pointer;';
+
+  const btnInterfMode = document.createElement('button');
+  btnInterfMode.type = 'button';
+  btnInterfMode.id = 'btn-mode-interference';
+  btnInterfMode.textContent = '보강·상쇄 모드';
+  btnInterfMode.style.cssText = 'flex:1; background:#1e293b; border:1px solid #475569; color:#cbd5e1; font-size:11.5px; padding:5px 6px; border-radius:4px; cursor:pointer;';
+
+  const syncModeButtons = () => {
+    const isPress = state.viewMode === 'pressure';
+    btnPressureMode.style.background = isPress ? '#0284c7' : '#1e293b';
+    btnPressureMode.style.borderColor = isPress ? '#38bdf8' : '#475569';
+    btnPressureMode.style.color = isPress ? '#ffffff' : '#cbd5e1';
+
+    btnInterfMode.style.background = !isPress ? '#dc2626' : '#1e293b';
+    btnInterfMode.style.borderColor = !isPress ? '#f87171' : '#475569';
+    btnInterfMode.style.color = !isPress ? '#ffffff' : '#cbd5e1';
+  };
+
+  btnPressureMode.addEventListener('click', () => {
+    state.viewMode = 'pressure';
+    syncModeButtons();
+  });
+
+  btnInterfMode.addEventListener('click', () => {
+    state.viewMode = 'interference';
+    syncModeButtons();
+  });
+
+  modeBox.appendChild(btnPressureMode);
+  modeBox.appendChild(btnInterfMode);
+  resetBtn.parentElement.appendChild(modeBox);
 })();
 
 // 실행 시작
