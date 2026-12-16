@@ -178,6 +178,105 @@ const interfField3D = (() => {
   return { update, points };
 })();
 
+function sampleCrossSectionGrid(planeAxis, coordVal, metricMode, simTime, speed, dampingRatio, speakers, roomCorners, wallDefs) {
+  if (!speakers || speakers.length === 0 || !roomCorners || roomCorners.length < 8) {
+    return null;
+  }
+
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let i = 0; i < 8; i++) {
+    const c = roomCorners[i];
+    if (c.x < minX) minX = c.x; if (c.y < minY) minY = c.y; if (c.z < minZ) minZ = c.z;
+    if (c.x > maxX) maxX = c.x; if (c.y > maxY) maxY = c.y; if (c.z > maxZ) maxZ = c.z;
+  }
+
+  const planes = buildWallPlanes(roomCorners, wallDefs, speakers);
+  const sources = waveField3D.buildSources ? waveField3D.buildSources(speakers, planes) : (() => {
+    const arr = [];
+    for (let s = 0; s < speakers.length; s++) {
+      const spk = speakers[s];
+      const freq = spk.userData.freq || 180;
+      const phaseRad = ((spk.userData.phase || 0) * Math.PI) / 180;
+      const amp = spk.userData.amp !== undefined ? spk.userData.amp : 1.0;
+      arr.push({ x: spk.position.x, y: spk.position.y, z: spk.position.z, freq, phaseRad, amp, isReflected: false, reflGain: 1 });
+      for (let p = 0; p < planes.length; p++) {
+        const pl = planes[p];
+        if (pl.ref === 0) continue;
+        const signedDist = new THREE.Vector3().subVectors(spk.position, pl.point).dot(pl.normal);
+        if (signedDist <= 0) continue;
+        const mir = spk.position.clone().addScaledVector(pl.normal, -2 * signedDist);
+        const trans = Math.max(0, 1 - pl.ref - pl.abs);
+        arr.push({
+          x: mir.x, y: mir.y, z: mir.z,
+          freq, phaseRad: phaseRad + Math.PI, amp,
+          isReflected: true,
+          reflGain: pl.ref * Math.max(0, 1 - pl.abs) * (1 - trans)
+        });
+      }
+    }
+    return arr;
+  })();
+
+  const res = 64;
+  let uMin, uMax, vMin, vMax, uLabel, vLabel;
+  if (planeAxis === 'xy') {
+    uMin = minX; uMax = maxX; vMin = minY; vMax = maxY; uLabel = 'X (m)'; vLabel = 'Y (m)';
+  } else if (planeAxis === 'xz') {
+    uMin = minX; uMax = maxX; vMin = minZ; vMax = maxZ; uLabel = 'X (m)'; vLabel = 'Z (m)';
+  } else {
+    uMin = minY; uMax = maxY; vMin = minZ; vMax = maxZ; uLabel = 'Y (m)'; vLabel = 'Z (m)';
+  }
+
+  const clampedCoord =
+    planeAxis === 'xy' ? Math.max(minZ, Math.min(maxZ, coordVal)) :
+    planeAxis === 'xz' ? Math.max(minY, Math.min(maxY, coordVal)) :
+    Math.max(minX, Math.min(maxX, coordVal));
+
+  const values = new Float32Array(res * res);
+  const tPhase = simTime * speed;
+  const gamma = Math.max(0, dampingRatio);
+
+  for (let iv = 0; iv < res; iv++) {
+    const v = vMin + (iv / (res - 1)) * (vMax - vMin);
+    for (let iu = 0; iu < res; iu++) {
+      const u = uMin + (iu / (res - 1)) * (uMax - uMin);
+      const x = planeAxis === 'xy' ? u : (planeAxis === 'xz' ? u : clampedCoord);
+      const y = planeAxis === 'xy' ? v : (planeAxis === 'xz' ? clampedCoord : u);
+      const z = planeAxis === 'xy' ? clampedCoord : (planeAxis === 'xz' ? v : v);
+
+      let re = 0, im = 0, sumWave = 0, maxWave = 0;
+      for (let s = 0; s < sources.length; s++) {
+        const src = sources[s];
+        const r = Math.hypot(x - src.x, y - src.y, z - src.z);
+        const k = (2 * Math.PI * src.freq) / PhysicsEngine.SPEED_OF_SOUND;
+        const mag = src.amp * src.reflGain * (PhysicsEngine.GRID_SPACING / Math.max(PhysicsEngine.GRID_SPACING, r)) * Math.exp(-gamma * r * 0.08);
+        const theta = k * r - k * PhysicsEngine.SPEED_OF_SOUND * tPhase + src.phaseRad;
+        re += mag * Math.cos(theta);
+        im += mag * Math.sin(theta);
+        sumWave += mag * Math.cos(theta);
+        maxWave += mag;
+      }
+
+      const idx = iv * res + iu;
+      if (metricMode === 'interf') {
+        values[idx] = maxWave > 0 ? Math.min(1.5, Math.hypot(re, im) / maxWave) : 0;
+      } else {
+        values[idx] = maxWave > 0 ? Math.max(-1, Math.min(1, sumWave / maxWave)) : 0;
+      }
+    }
+  }
+
+  return {
+    res,
+    values,
+    uMin, uMax, vMin, vMax,
+    uLabel, vLabel,
+    clampedCoord,
+    bounds: { minX, maxX, minY, maxY, minZ, maxZ }
+  };
+}
+
 const waveField3D = (() => {
   const mat = new THREE.PointsMaterial({
     size: 0.14,

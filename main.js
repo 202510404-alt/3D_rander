@@ -40,7 +40,10 @@ const state = {
   speed: 1.0,
   damping: 1.0,
   time: 0,
-  viewMode: 'pressure' // 'pressure' | 'interference' | 'wavelength' | 'interfPattern'
+  viewMode: 'pressure', // 'pressure' | 'interference' | 'wavelength' | 'interfPattern'
+  slicePlane: 'xy',     // 'xy' | 'xz' | 'yz'
+  sliceCoord: 0.0,      // 선택된 축의 단면 위치 (m)
+  sliceMetric: 'wave'   // 'wave' (마루/골 순간파동) | 'interf' (보강/상쇄 간섭비)
 };
 
 let selectedObject = null;
@@ -231,6 +234,9 @@ function updatePhysicsFrame(now, scaledDt) {
   posAttr.needsUpdate = true;
   colAttr.needsUpdate = true;
   updateFormulaHUD(now, micInstP, micRmsP, micDispMag, avgWallRef, avgWallAbs);
+  if (typeof updateSliceView === 'function') {
+    updateSliceView(now, state.time, state.speed, state.damping);
+  }
 }
 
 window.addEventListener('resize', () => {

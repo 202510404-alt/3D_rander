@@ -242,3 +242,150 @@ function updateFormulaHUD(now, micInstP, micRmsP, micDispMag, avgWallRef, avgWal
   headerEl.addEventListener('click', togglePanel);
   toggleBtn.addEventListener('click', togglePanel);
 })();
+
+let lastSliceDraw = 0;
+
+function ensureSlicePanelUI() {
+  const formulaContent = document.getElementById('formula-content');
+  if (!formulaContent || !formulaContent.parentElement) return null;
+
+  let sliceBox = document.getElementById('slice-pattern-panel');
+  if (sliceBox) return sliceBox;
+
+  sliceBox = document.createElement('div');
+  sliceBox.id = 'slice-pattern-panel';
+  sliceBox.style.cssText = 'margin-top:10px; padding:10px; border-radius:8px; border:1px solid #334155; background:#0f172a; color:#e2e8f0; font-size:12px;';
+  sliceBox.innerHTML = `
+    <div style="font-weight:700; margin-bottom:6px;">단면 보강·상쇄 패턴 뷰어</div>
+    <div style="display:flex; gap:6px; margin-bottom:6px; flex-wrap:wrap;">
+      <select id="slice-plane-select" style="background:#1e293b; color:#f8fafc; border:1px solid #475569; border-radius:4px; padding:3px 6px;">
+        <option value="xy">XY 면 (Z 고정)</option>
+        <option value="xz">XZ 면 (Y 고정)</option>
+        <option value="yz">YZ 면 (X 고정)</option>
+      </select>
+      <select id="slice-metric-select" style="background:#1e293b; color:#f8fafc; border:1px solid #475569; border-radius:4px; padding:3px 6px;">
+        <option value="wave">마루(+) / 골(-) 파동</option>
+        <option value="interf">보강·상쇄 간섭비</option>
+      </select>
+    </div>
+    <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px;">
+      <span id="slice-axis-label">Z =</span>
+      <input id="slice-coord-slider" type="range" min="-2" max="2" step="0.05" value="0" style="flex:1;" />
+      <span id="slice-coord-val">0.00 m</span>
+    </div>
+    <canvas id="slice-pattern-canvas" width="260" height="220" style="width:100%; height:auto; border-radius:6px; border:1px solid #334155; background:#020617; display:block;"></canvas>
+    <div id="slice-legend-note" style="margin-top:5px; font-size:11px; color:#94a3b8;"></div>
+  `;
+
+  formulaContent.parentElement.appendChild(sliceBox);
+
+  const planeSel = document.getElementById('slice-plane-select');
+  const metricSel = document.getElementById('slice-metric-select');
+  const slider = document.getElementById('slice-coord-slider');
+
+  planeSel.addEventListener('change', () => {
+    state.slicePlane = planeSel.value;
+    lastSliceDraw = 0;
+  });
+  metricSel.addEventListener('change', () => {
+    state.sliceMetric = metricSel.value;
+    lastSliceDraw = 0;
+  });
+  slider.addEventListener('input', () => {
+    state.sliceCoord = parseFloat(slider.value) || 0;
+    lastSliceDraw = 0;
+  });
+
+  return sliceBox;
+}
+
+function updateSliceView(now, simTime, speed, dampingRatio) {
+  if (now - lastSliceDraw < 60) return;
+  lastSliceDraw = now;
+
+  const panel = ensureSlicePanelUI();
+  if (!panel || typeof sampleCrossSectionGrid !== 'function' || typeof roomMgr === 'undefined') return;
+
+  const data = sampleCrossSectionGrid(
+    state.slicePlane,
+    state.sliceCoord,
+    state.sliceMetric,
+    simTime,
+    speed,
+    dampingRatio,
+    roomMgr.speakers,
+    roomMgr.roomCorners,
+    roomMgr.wallDefs
+  );
+  if (!data) return;
+
+  const slider = document.getElementById('slice-coord-slider');
+  const axisLabel = document.getElementById('slice-axis-label');
+  const coordVal = document.getElementById('slice-coord-val');
+  const noteEl = document.getElementById('slice-legend-note');
+  const canvas = document.getElementById('slice-pattern-canvas');
+  const ctx = canvas.getContext('2d');
+
+  const axisChar = state.slicePlane === 'xy' ? 'Z' : (state.slicePlane === 'xz' ? 'Y' : 'X');
+  const axMin = state.slicePlane === 'xy' ? data.bounds.minZ : (state.slicePlane === 'xz' ? data.bounds.minY : data.bounds.minX);
+  const axMax = state.slicePlane === 'xy' ? data.bounds.maxZ : (state.slicePlane === 'xz' ? data.bounds.maxY : data.bounds.maxX);
+
+  slider.min = axMin.toFixed(2);
+  slider.max = axMax.toFixed(2);
+  slider.value = data.clampedCoord.toFixed(2);
+  state.sliceCoord = data.clampedCoord;
+
+  axisLabel.textContent = `${axisChar} =`;
+  coordVal.textContent = `${data.clampedCoord.toFixed(2)} m`;
+
+  const res = data.res;
+  const offCanvas = document.createElement('canvas');
+  offCanvas.width = res;
+  offCanvas.height = res;
+  const offCtx = offCanvas.getContext('2d');
+  const imgData = offCtx.createImageData(res, res);
+
+  for (let iv = 0; iv < res; iv++) {
+    const drawRow = res - 1 - iv;
+    for (let iu = 0; iu < res; iu++) {
+      const val = data.values[iv * res + iu];
+      const pIdx = (drawRow * res + iu) * 4;
+      let r = 0, g = 0, b = 0;
+
+      if (state.sliceMetric === 'interf') {
+        const t = Math.max(0, Math.min(1, val / 1.25));
+        r = Math.round((0.12 + 0.88 * t) * 255);
+        g = Math.round((0.35 + 0.45 * t) * 255);
+        b = Math.round((0.85 - 0.55 * t) * 255);
+      } else {
+        if (val >= 0) {
+          r = Math.round(24 + 231 * val);
+          g = Math.round(32 + 48 * val);
+          b = Math.round(48 + 20 * (1 - val));
+        } else {
+          const mag = -val;
+          r = Math.round(24 + 20 * mag);
+          g = Math.round(32 + 120 * mag);
+          b = Math.round(48 + 207 * mag);
+        }
+      }
+
+      imgData.data[pIdx] = r;
+      imgData.data[pIdx + 1] = g;
+      imgData.data[pIdx + 2] = b;
+      imgData.data[pIdx + 3] = 255;
+    }
+  }
+
+  offCtx.putImageData(imgData, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(offCanvas, 0, 0, canvas.width, canvas.height);
+
+  const s1 = roomMgr.speakers[0];
+  const f1 = (s1 && s1.userData.freq) || 180;
+  const lam = PhysicsEngine.SPEED_OF_SOUND / f1;
+  noteEl.textContent = state.sliceMetric === 'wave'
+    ? `빨강: 마루(+) · 파랑: 골(-) | ${data.uLabel} [${data.uMin.toFixed(1)}~${data.uMax.toFixed(1)}], ${data.vLabel} [${data.vMin.toFixed(1)}~${data.vMax.toFixed(1)}] | λ=${lam.toFixed(2)}m`
+    : `밝은 주황/빨강: 보강 우세 · 어두운 파랑: 상쇄 우세 | λ/2=${(lam * 0.5).toFixed(2)}m 간격 대조용`;
+}
