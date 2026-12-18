@@ -185,10 +185,11 @@ class WaveFDTDSolver {
         return;
       }
 
+      const isFreeEnd = typeof state !== 'undefined' && state.reflectionType === 'free';
       // Mur 흡수파 (벽을 통과/흡수되어 사라지는 파동)
       const pAbsorb = pC[inIdx] + murCoeff * (pN[inIdx] - pC[bIdx]);
-      // Neumann 반사파 (벽면에서 위상 유지 반사되어 돌아오는 파동)
-      const pReflect = pN[inIdx];
+      // 고정단 반사: 위상 반전(-pN[inIdx]), 자유단 반사: 위상 유지(+pN[inIdx])
+      const pReflect = isFreeEnd ? pN[inIdx] : -pN[inIdx];
 
       pN[bIdx] = refR * pReflect + (1.0 - refR) * pAbsorb;
     };
@@ -322,8 +323,9 @@ const PhysicsEngine = {
         const { point, normal, ref } = wallPlanes[wp];
         const signedDist = new THREE.Vector3().subVectors(spk.position, point).dot(normal);
         if (signedDist <= 0) continue;
+        const reflPhaseOffset = (typeof state !== 'undefined' && state.reflectionType === 'free') ? 0 : Math.PI;
         const mirroredPos = spk.position.clone().addScaledVector(normal, -2 * signedDist);
-        addContribution(mirroredPos, freq, phase, amp * ref * 0.75, fKey);
+        addContribution(mirroredPos, freq, phase + reflPhaseOffset, amp * ref * 0.75, fKey);
       }
     }
 

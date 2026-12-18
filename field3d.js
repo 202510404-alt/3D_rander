@@ -95,9 +95,10 @@ const interfField3D = (() => {
         if (signedDist <= 0) continue;
         const mir = spk.position.clone().addScaledVector(pl.normal, -2 * signedDist);
         const trans = Math.max(0, 1 - pl.ref - pl.abs);
+        const reflPhaseShift = (typeof state !== 'undefined' && state.reflectionType === 'free') ? 0 : Math.PI;
         sources.push({
           x: mir.x, y: mir.y, z: mir.z,
-          freq, phaseRad: phaseRad + Math.PI, amp,
+          freq, phaseRad: phaseRad + reflPhaseShift, amp,
           gain: pl.ref * Math.max(0, 1 - pl.abs) * (1 - trans)
         });
       }
@@ -186,8 +187,9 @@ function sampleCrossSectionGrid(planeAxis, coordVal, metricMode, simTime, speed,
     if (c.x > maxX) maxX = c.x; if (c.y > maxY) maxY = c.y; if (c.z > maxZ) maxZ = c.z;
   }
 
+  const reflPhaseShift = (typeof state !== 'undefined' && state.reflectionType === 'free') ? 0 : Math.PI;
   const planes = buildWallPlanes(roomCorners, wallDefs, speakers);
-  const sources = waveField3D.buildSources ? waveField3D.buildSources(speakers, planes) : (() => {
+  const sources = (() => {
     const arr = [];
     for (let s = 0; s < speakers.length; s++) {
       const spk = speakers[s];
@@ -204,7 +206,7 @@ function sampleCrossSectionGrid(planeAxis, coordVal, metricMode, simTime, speed,
         const trans = Math.max(0, 1 - pl.ref - pl.abs);
         arr.push({
           x: mir.x, y: mir.y, z: mir.z,
-          freq, phaseRad: phaseRad + Math.PI, amp,
+          freq, phaseRad: phaseRad + reflPhaseShift, amp,
           isReflected: true,
           reflGain: pl.ref * Math.max(0, 1 - pl.abs) * (1 - trans)
         });
@@ -337,7 +339,7 @@ const waveField3D = (() => {
           y: mirrored.y,
           z: mirrored.z,
           freq,
-          phaseRad: phaseRad + Math.PI,
+          phaseRad: phaseRad + ((typeof state !== 'undefined' && state.reflectionType === 'free') ? 0 : Math.PI),
           amp,
           isReflected: true,
           reflGain: pl.ref * Math.max(0, 1 - pl.abs) * (1 - trans)

@@ -29,6 +29,37 @@ bindSliderAndNumber('slider-damping', 'num-damping', (val) => {
   state.damping = THREE.MathUtils.clamp(val, 0, 20);
 });
 
+const btnReflFixed = document.getElementById('btn-refl-fixed');
+const btnReflFree = document.getElementById('btn-refl-free');
+const syncReflectionButtons = () => {
+  const isFree = state.reflectionType === 'free';
+  if (btnReflFixed) {
+    btnReflFixed.style.background = !isFree ? '#0284c7' : '#1e293b';
+    btnReflFixed.style.borderColor = !isFree ? '#38bdf8' : '#475569';
+    btnReflFixed.style.color = !isFree ? '#ffffff' : '#cbd5e1';
+  }
+  if (btnReflFree) {
+    btnReflFree.style.background = isFree ? '#059669' : '#1e293b';
+    btnReflFree.style.borderColor = isFree ? '#34d399' : '#475569';
+    btnReflFree.style.color = isFree ? '#ffffff' : '#cbd5e1';
+  }
+};
+if (btnReflFixed) {
+  btnReflFixed.addEventListener('click', () => {
+    state.reflectionType = 'fixed';
+    syncReflectionButtons();
+    if (typeof lastSliceDraw !== 'undefined') lastSliceDraw = 0;
+  });
+}
+if (btnReflFree) {
+  btnReflFree.addEventListener('click', () => {
+    state.reflectionType = 'free';
+    syncReflectionButtons();
+    if (typeof lastSliceDraw !== 'undefined') lastSliceDraw = 0;
+  });
+}
+syncReflectionButtons();
+
 document.getElementById('btn-add-spk').addEventListener('click', () => {
   const spk = roomMgr.addSpeaker();
   selectObject(spk);

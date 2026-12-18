@@ -195,7 +195,8 @@ function updateFormulaHUD(now, micInstP, micRmsP, micDispMag, avgWallRef, avgWal
       <div class="f-label">⑤ 경계면 에너지 보존 (반사율 R + 흡수율 A + 투과율 T = 100%)</div>
       <div class="f-sym">R + A + T = 1 , &nbsp;&nbsp; T = max(0, 1 - R - A)</div>
       <div class="f-sub">
-        평균 벽면: R = <strong>${rPct}%</strong>, &nbsp; A = <strong>${aPct}%</strong>, &nbsp; T = <strong>${tPct}%</strong>
+        평균 벽면: R = <strong>${rPct}%</strong>, &nbsp; A = <strong>${aPct}%</strong>, &nbsp; T = <strong>${tPct}%</strong><br/>
+        경계 위상: <strong>${state.reflectionType === 'free' ? '자유단 반사 (Δφ = 0, 위상 유지)' : '고정단 반사 (Δφ = π, 위상 반전)'}</strong>
       </div>
     </div>
   `;
