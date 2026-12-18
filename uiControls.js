@@ -11,6 +11,20 @@ bindSliderAndNumber('slider-global-ref', 'num-global-ref', (val) => {
 bindSliderAndNumber('slider-speed', 'num-speed', (val) => {
   state.speed = Math.max(0, val);
 });
+bindSliderAndNumber('slider-sound-speed', 'num-sound-speed', (val) => {
+  const c = THREE.MathUtils.clamp(Number(val) || 343.0, 50, 2000);
+  state.soundSpeed = c;
+  PhysicsEngine.SPEED_OF_SOUND = c;
+  if (selectedObject && selectedObject.userData.type === 'speaker') {
+    const lamEl = document.getElementById('inp-s-lam');
+    const numLamEl = document.getElementById('num-s-lam');
+    if (lamEl && numLamEl) {
+      const lam = Number((c / (selectedObject.userData.freq || 180)).toFixed(3));
+      lamEl.value = lam;
+      numLamEl.value = lam;
+    }
+  }
+});
 bindSliderAndNumber('slider-damping', 'num-damping', (val) => {
   state.damping = THREE.MathUtils.clamp(val, 0, 20);
 });

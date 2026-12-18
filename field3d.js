@@ -6,13 +6,8 @@ function buildWallPlanes(roomCorners, wallDefs, speakers) {
   if (!roomCorners || roomCorners.length < 8 || !wallDefs) return planes;
 
   const refPt = new THREE.Vector3(0, 0, 0);
-  if (speakers && speakers.length > 0) {
-    for (let s = 0; s < speakers.length; s++) refPt.add(speakers[s].position);
-    refPt.multiplyScalar(1 / speakers.length);
-  } else {
-    for (let i = 0; i < 8; i++) refPt.add(roomCorners[i]);
-    refPt.multiplyScalar(1 / 8);
-  }
+  for (let i = 0; i < 8; i++) refPt.add(roomCorners[i]);
+  refPt.multiplyScalar(1 / 8);
 
   const edge1 = new THREE.Vector3();
   const edge2 = new THREE.Vector3();

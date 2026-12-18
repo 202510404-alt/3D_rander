@@ -121,7 +121,8 @@ class WaveFDTDSolver {
 
     // 1m 단위 기준 격자 간격 dx(m) 및 3D FDTD 안정성 Courant 수(c * dt / dx_sim <= 1/sqrt(3) ≈ 0.577)
     const dxMeters = PhysicsEngine.GRID_SPACING;
-    const courant = Math.min(0.52, (PhysicsEngine.SPEED_OF_SOUND * (1 / 120)) / dxMeters) || 0.52;
+    const c = Math.max(50, PhysicsEngine.SPEED_OF_SOUND || 343.0);
+    const courant = Math.min(0.52, (c * (1 / 120)) / dxMeters) || 0.52;
     const courantSq = courant * courant;
     // Mur's 1st-order Absorbing Boundary Condition 계수: (c*dt - dx) / (c*dt + dx)
     const murCoeff = (courant - 1.0) / (courant + 1.0);

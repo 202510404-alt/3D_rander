@@ -62,6 +62,13 @@
       </div>
     </div>
     <div class="control-row">
+      <div class="control-header"><span>음속 (c, λ = c / f 자동 반영)</span><span class="unit-label">m/s</span></div>
+      <div class="input-pair">
+        <input type="range" id="slider-sound-speed" min="300" max="400" step="1" value="343" />
+        <input type="number" id="num-sound-speed" min="50" max="2000" step="1" value="343" />
+      </div>
+    </div>
+    <div class="control-row">
       <div class="control-header"><span>공기 점성 감쇠율 (고립계 에너지 손실)</span><span class="unit-label">%</span></div>
       <div class="input-pair">
         <input type="range" id="slider-damping" min="0" max="10" step="0.5" value="1.0" />

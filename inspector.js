@@ -277,10 +277,10 @@ function selectObject(obj) {
         </div>
       </div>
       <div class="control-row">
-        <div class="control-header"><span>개별 파장 (λ = v / f 연동)</span><span class="unit-label">m</span></div>
+        <div class="control-header"><span>자동 계산 파장 (λ = c / f)</span><span class="unit-label">m</span></div>
         <div class="input-pair">
-          <input type="range" id="inp-s-lam" min="0.76" max="5.72" step="0.01" value="${initLambda}" />
-          <input type="number" id="num-s-lam" min="0.34" max="17.15" step="0.01" value="${initLambda}" />
+          <input type="range" id="inp-s-lam" min="0.05" max="10.0" step="0.01" value="${initLambda}" disabled />
+          <input type="number" id="num-s-lam" min="0.05" max="50.0" step="0.01" value="${initLambda}" readonly />
         </div>
       </div>
       <div class="control-row">
@@ -313,9 +313,6 @@ function selectObject(obj) {
     };
 
     bindSliderAndNumber('inp-s-freq', 'num-s-freq', (val) => syncFreqAndLambda(val));
-    bindSliderAndNumber('inp-s-lam', 'num-s-lam', (val) => {
-      if (val > 0.05) syncFreqAndLambda(Number((PhysicsEngine.SPEED_OF_SOUND / val).toFixed(1)));
-    });
     bindSliderAndNumber('inp-s-phase', 'num-s-phase', (val) => { obj.userData.phase = val; });
     bindSliderAndNumber('inp-s-amp', 'num-s-amp', (val) => { if (val >= 0) obj.userData.amp = val; });
 

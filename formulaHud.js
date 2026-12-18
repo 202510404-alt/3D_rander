@@ -54,7 +54,7 @@ function updateFormulaHUD(now, micInstP, micRmsP, micDispMag, avgWallRef, avgWal
       <div class="f-label">③ 3차원 파동 방정식 (FDTD 격자 전파 & 고립계 감쇠)</div>
       <div class="f-sym">∂²P/∂t² = v²(∂²P/∂x² + ∂²P/∂y² + ∂²P/∂z²) - γ(∂P/∂t)</div>
       <div class="f-sub">
-        v = 343.0 m/s, &nbsp; γ = ${state.damping.toFixed(1)}% &nbsp;→&nbsp; 마이크 순간 음압 P(t) = <strong>${micInstP >= 0 ? '+' : ''}${micInstP.toFixed(3)} Pa</strong>
+        c = ${PhysicsEngine.SPEED_OF_SOUND.toFixed(1)} m/s, &nbsp; γ = ${state.damping.toFixed(1)}% &nbsp;→&nbsp; 마이크 순간 음압 P(t) = <strong>${micInstP >= 0 ? '+' : ''}${micInstP.toFixed(3)} Pa</strong>
       </div>
     </div>
   `;

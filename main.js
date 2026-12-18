@@ -38,12 +38,14 @@ const roomMgr = new RoomManager(scene);
 
 const state = {
   speed: 1.0,
+  soundSpeed: PhysicsEngine.SPEED_OF_SOUND, // 음속 c (m/s) — 주파수(Hz)와 함께 λ = c / f 자동 반영
   damping: 1.0,
   time: 0,
-  viewMode: 'pressure', // 'pressure' | 'interference' | 'wavelength' | 'interfPattern'
-  slicePlane: 'xy',     // 'xy' | 'xz' | 'yz'
-  sliceCoord: 0.0,      // 선택된 축의 단면 위치 (m)
-  sliceMetric: 'wave'   // 'wave' (마루/골 순간파동) | 'interf' (보강/상쇄 간섭비)
+  reflectionType: 'fixed', // 'fixed' (고정단 반사: 위상 반전 +π) | 'free' (자유단 반사: 위상 유지 0)
+  viewMode: 'pressure',    // 'pressure' | 'interference' | 'wavelength' | 'interfPattern'
+  slicePlane: 'xy',        // 'xy' | 'xz' | 'yz'
+  sliceCoord: 0.0,         // 선택된 축의 단면 위치 (m)
+  sliceMetric: 'wave'      // 'wave' (마루/골 순간파동) | 'interf' (보강/상쇄 간섭비)
 };
 
 let selectedObject = null;
@@ -116,6 +118,8 @@ function updatePhysicsFrame(now, scaledDt) {
   });
   const avgWallRef = refSum / roomMgr.wallDefs.length;
   const avgWallAbs = absSum / roomMgr.wallDefs.length;
+
+  PhysicsEngine.SPEED_OF_SOUND = Math.max(50, Number(state.soundSpeed) || 343.0);
 
   simAccumulator = Math.min(simAccumulator + scaledDt, FIXED_SIM_DT * 6);
   while (simAccumulator >= FIXED_SIM_DT) {
